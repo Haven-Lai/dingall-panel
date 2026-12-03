@@ -117,5 +117,39 @@ kept2 = d2._filter_speakers(SRC, kept)
 print("重启后  保留 %d 条，发言人: %s" % (len(kept2), set(p["speaker"] for p in kept2)))
 assert set(p["speaker"] for p in kept2) == {OWNER, NEW}
 
+# —— 第六轮：新人「慢慢冒头」场景（2026-12-03 真实事故回归）——
+# 改名最初几分钟，新昵称可能只有 1~2 条发言，够不上 WL_RECENT_MIN_POSTS。
+# 旧代码这时会把这个陌生名字写进 known，下一轮它就不再是候选，锚定永久瞎掉。
+# 真实事故：嘉兴可爱范 -> 爆金，爆金前 2 条被记进 known，之后 14 条全被筛掉。
+d.WL_CONFIRM_SEC = 0
+d._wl_alias.clear(); d._wl_known.clear(); d._wl_state.clear(); d._wl_pending.clear()
+d._src_posts.clear(); d._src_status.clear(); d._src_etag.clear()
+SLOW = "金牛十号"   # 模拟 2026-12-03 的「爆金」；不能用真名，因为它已写进白名单配置
+
+
+def build_slow(new_count):
+    out = []
+    for i in range(30):                        # 旧名：91~120 分钟前
+        out.append(block(120 - i, OWNER, "改名前%d" % i))
+    for i in range(new_count):                 # 新名：40 分钟前开始
+        out.append(block(40 - i * 0.5, SLOW, "改名后%d" % i))
+    for i in range(20):                        # 其他人一直在聊
+        out.append(block(100 - i * 5, ["卡西米尔", "呱呱呱", "玉姐", "小马达"][i % 4],
+                        "闲聊%d" % i))
+    return "\n".join(out)
+
+
+STATE["body"] = build_slow(2)                  # 刚改名，只有 2 条
+d._poll_source_once(src)
+assert SLOW not in d._wl_known[SRC], "改名初期的陌生名字不能被写进 known：%s" % d._wl_known[SRC]
+
+STATE["body"] = build_slow(20)                 # 攒够了，应该自动认出来
+d._poll_source_once(src)
+d._poll_source_once(src)
+s6 = d._wl_summary()[SRC]
+print("慢慢冒头场景  白名单:", s6)
+assert SLOW in d._wl_alias[SRC], "新昵称攒够发言后应被自动认领：%s" % s6
+
 os.path.exists(ST) and os.remove(ST)
 print("\n端到端通过：改名被自动识别，历史不断档，其他人仍被挡在外面。")
+print("慢启动场景通过：新昵称只有 2 条时不会被污染，攒够后照样认得出。")

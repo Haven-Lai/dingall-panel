@@ -96,7 +96,10 @@ DAILY_SOURCES = {
 #         不需要人工来改代码（详见 _wl_learn）
 #      3) 认不出的时候临时显示全部，绝不把该源清空成 0 条
 SPEAKER_WHITELIST = {
-    "金牌竞价": {"嘉兴可爱范"},
+    # 2026-12-03 改名：嘉兴可爱范 -> 爆金。两个名字都留着，历史不断档，
+    # 改回去也认得。自动锚定学到的名字会写进 data/speaker_whitelist.json，
+    # 但 Render 免费实例部署会清空 data/ —— 所以这里也写一份，双保险。
+    "金牌竞价": {"嘉兴可爱范", "爆金"},
 }
 
 WHITELIST_AUTOLOCK = True   # 关掉就只认配置里的死名字（旧行为）
@@ -220,7 +223,15 @@ def _wl_learn(name, posts):
             _wl_state[name] = {"active": best,
                                "mode": "ok" if best in cfg else "auto",
                                "unresolved": False}
-            _wl_known[name] = before | set(cnt)
+            # ⚠️ 别把「白名单那位沉默之后才冒头的陌生名字」记进 known。
+            # 改名最初几分钟他可能只有一两条发言，够不上 WL_RECENT_MIN_POSTS，
+            # 这时 _wl_pick_recent 返回 None；一旦顺手把整个 set(cnt) 写进 known，
+            # 下一轮他就不再是「陌生名字」，锚定永久瞎掉（2026-12-03「爆金」就是
+            # 这么整轮整轮被筛成 0 条的）。留在外面让后续轮次继续观察。
+            latecomers = {sp for sp in cnt
+                          if sp not in before
+                          and first_ts.get(sp, 0.0) >= last_seen - 60}
+            _wl_known[name] = (before | set(cnt)) - latecomers
             _wl_trim(name)
             return
 
