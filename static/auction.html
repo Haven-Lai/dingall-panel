@@ -1,6 +1,6 @@
 <!doctype html>
 <html lang="zh-CN"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
-<title>竞价四层工作台</title>
+<title>竞价工作台 Layer 0–4</title>
 <style>
 *{box-sizing:border-box}
 body{margin:0;background:#f3f5f8;color:#18202b;font:14px/1.6 "Microsoft YaHei","PingFang SC",sans-serif}
@@ -54,13 +54,34 @@ small{color:#98a3b3;font-size:11px}
 .wcard .meta{color:#6b7788;font-size:12px;margin-top:4px;line-height:1.7}
 .rule{margin:8px 0 0;padding-left:18px;color:#4c5866;font-size:13px;line-height:1.85}
 .foot{color:#8a96a6;font-size:12px;margin-top:10px}
+.l0grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(215px,1fr));gap:10px;margin-bottom:10px}
+.mcard{border:1px solid #e2e7ee;border-radius:10px;padding:10px 12px;background:#fbfcfe}
+.mcard .k{color:#6b7788;font-size:12px}
+.mcard .v{font-size:20px;font-weight:700;margin-top:2px;color:#18202b}
+.mcard .v.pass{color:#b3261e}
+.mcard .v.fail{color:#137a3d}
+.mcard .v.na{color:#8a96a6}
+.mcard .s{font-size:12px;color:#5a6676;margin-top:3px;line-height:1.6}
+.note{background:#f6f8fb;border:1px solid #e3e9f1;border-radius:8px;padding:9px 12px;color:#4c5866;font-size:12.5px;line-height:1.85}
+.note b{color:#18202b}
+td.live{font-weight:600}
+td.live-up{color:#b3261e}
+td.live-dn{color:#137a3d}
 </style></head>
 <body><div class="wrap">
 <header>
-  <div><h1>集合竞价 · 四层工作台</h1><div class="sub" id="hd-sub"></div></div>
+  <div><h1>集合竞价 · Layer 0–4 工作台</h1><div class="sub" id="hd-sub"></div></div>
   <div id="sw"></div>
 </header>
 <div id="banner"></div>
+
+<section class="layer">
+  <div class="lh"><span class="no">Layer 0</span><h2>环境判定 · 今日几层仓</h2><span class="hint" id="l0-hint"></span></div>
+  <div class="body">
+    <div class="l0grid" id="l0-cards"></div>
+    <div class="note" id="l0-note"></div>
+  </div>
+</section>
 
 <section class="layer">
   <div class="lh"><span class="no">Layer 1</span><h2>硬筛 · 问财语句</h2><span class="hint" id="l1-hint"></span></div>
@@ -76,7 +97,7 @@ small{color:#98a3b3;font-size:11px}
   <div class="lh"><span class="no">Layer 2</span><h2>六维打分</h2><span class="hint">竞价换手25 · 占比20 · 开盘涨幅15 · 昨日形态20 · 题材联动15 · 身位5 ｜ ≥70 分进候选 Top3</span></div>
   <div class="body">
     <div class="paste">
-      <textarea id="codes" placeholder="把问财筛出来的股票粘贴到这里：可贴代码列，也可直接贴整张表（自动提取 60/68/00/30 开头的6位代码）&#10;例：300608 002467 002045 000586 600719"></textarea>
+      <textarea id="codes" placeholder="把问财筛出来的股票粘贴到这里：代码（60/68/00/30 开头的6位）或股票名称都能识别，整张表直接贴也行&#10;例：300608 002467 002045 000586 600719&#10;或：思特奇、国光电器、汇源通信、大连热电、二六三"></textarea>
       <div class="paste-act"><button class="btn" onclick="doScore()">打分</button><span id="scoremsg"></span></div>
     </div>
     <div class="tblwrap" id="l2-body"></div>
@@ -96,7 +117,7 @@ small{color:#98a3b3;font-size:11px}
 </div>
 <script>window.__INITIAL__ = null;</script>
 <script>
-let S = window.__INITIAL__ || {cands: [], picks: [], tracked: [], watch: {}, position: null, query: ''};
+let S = window.__INITIAL__ || {layer0: null, cands: [], picks: [], tracked: [], watch: {}, position: null, query: ''};
 const $ = id => document.getElementById(id);
 const esc = s => String(s == null ? '' : s).replace(/[&<>"]/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]));
 const DIM = [['竞价换手',25],['占比',20],['开盘涨幅',15],['昨日形态',20],['题材联动',15],['身位',5]];
@@ -115,6 +136,41 @@ function render(S){
   $('banner').style.display = S.non_auction ? 'block' : 'none';
   if (S.non_auction) $('banner').textContent = '当前不在 9:25–9:36 竞价时段：若尚未打分，快照里是盘中/盘后累计成交额，仅供预览；9:25 已打出的分数仍是当日有效结果。';
 
+  // Layer 0 环境判定
+  const L0 = S.layer0 || {};
+  const l0prem = L0.zt_premium != null ? L0.zt_premium : S.zt_premium;
+  const l0n = L0.zt_n != null ? L0.zt_n : null;
+  const amtWan = L0.market_amt != null ? L0.market_amt : null;
+  const prevWan = L0.prev_amt != null ? L0.prev_amt : null;
+  const ratio = L0.ratio != null ? L0.ratio : null;
+  const yi = w => (w == null ? '—' : (w / 10000).toFixed(1) + ' 亿');
+  const premTxt = l0prem == null ? '—' : ((l0prem > 0 ? '+' : '') + Number(l0prem).toFixed(2) + '%');
+  const premCls = l0prem == null ? 'na' : (L0.prem_ok ? 'pass' : 'fail');
+  const ratioMin = (L0.ratio_min != null ? L0.ratio_min : 1.0);
+  const card = (k, v, vcls, sub) => '<div class="mcard"><div class="k">' + k + '</div><div class="v ' + vcls + '">' + v + '</div><div class="s">' + sub + '</div></div>';
+  const posTxt = pos.layers > 0 ? ('今日 ' + pos.layers + ' 层仓') : '今日 0 层仓（空仓）';
+  if (!S.layer0 && S.zt_premium == null) {
+    $('l0-cards').innerHTML = '<div class="muted">尚未判定：9:25 完成打分后写入 Layer 0 数据（昨日涨停股今日竞价均涨幅 / 全市场竞价额 vs 昨日同期）。</div>';
+    $('l0-hint').textContent = '等待 9:25 判定';
+  } else {
+    const premSub = (l0n != null ? '样本 ' + l0n + ' 只 · ' : '') + '阈值 >' + (L0.min_premium != null ? L0.min_premium : 0) + '% · ' + (l0prem == null ? '无数据' : (L0.prem_ok ? '达标（接力情绪仍在）' : '不达标（情绪走弱）'));
+    const amtSub = (L0.amt_ok == null ? '非 9:25 时段 / 未归档，暂不判定' : (L0.amt_ok ? '较昨日同期放量' : '较昨日同期缩量'));
+    const prevSub = L0.prev_date ? ('归档 ' + L0.prev_date + ' 的 9:25 全市场竞价额') : '昨日同期无归档（首日运行，明日起可比）';
+    const ratioTxt = ratio == null ? '—' : ratio.toFixed(2) + '×';
+    const ratioCls = ratio == null ? 'na' : (L0.amt_ok ? 'pass' : 'fail');
+    const ratioSub = '阈值 ≥' + ratioMin.toFixed(2) + '× · ' + (ratio == null ? '待归档' : (L0.amt_ok ? '达标' : '不达标'));
+    $('l0-cards').innerHTML = card('① 昨日涨停股 · 今日竞价均涨幅', premTxt, premCls, premSub)
+      + card('② 全市场今日竞价额', yi(amtWan), amtWan == null ? 'na' : '', '9:25 沪+深集合竞价成交额')
+      + card('昨日同期竞价额', yi(prevWan), prevWan == null ? 'na' : '', prevSub)
+      + card('今日 ÷ 昨日同期', ratioTxt, ratioCls, ratioSub + ' · ' + amtSub);
+    $('l0-hint').textContent = L0.enabled === false ? 'Layer 0 条件已关闭（按正常层数执行）' :
+      (L0.ok ? '两条同时满足 → 正常层数（3/2/1 层）' : (L0.ok === false ? '至少一条不满足 → 今日仅最高分 1 层试仓' : '待判定'));
+  }
+  $('l0-note').innerHTML = '<b>Layer 0 说明：</b>仓位总开关，在 Layer 1 硬筛前先决定“今天敢用几层仓”。' +
+    '① <b>昨日涨停股今日竞价平均涨幅</b>：昨日涨停池全部个股今日 9:25 的（开盘价÷昨收−1）算术平均，>0 说明昨日打板资金今天还能高开走人、接力情绪未退；≤0 说明闷杀、情绪走弱。' +
+    '② <b>全市场竞价额 ≥ 昨日同期</b>：今日 9:25 沪市+深市集合竞价成交额（腾讯指数快照成交额之和）÷ 昨日 9:25 同口径归档值，≥1 说明有增量资金，不是存量互掏口袋。昨日同期值由系统在每日 9:25–9:35 自动归档（market_auction.json）；首日无归档时该项显示“—”，此时只按 ① 判定。' +
+    '两条同时满足 → 正常层数（≥70 分候选 Top1/2/3 = 3/2/1 层，合计 6 层）；任一不满足 → 只给最高分标的 1 层试仓；无 ≥70 分候选 → 0 层（空仓，但 Layer 1–4 照常执行）。当前判定：<b>' + esc(posTxt) + '</b>。';
+
   $('query').textContent = S.query || '';
   $('l1-hint').textContent = cs.length ? '本次来源：问财清单 · ' + cs.length + ' 只' : '尚未接收清单';
   $('l1-kv').innerHTML = '<span>数据基准日 <b>' + esc(S.pool_base || S.base_date || '-') + '</b></span><span>昨日涨停池 <b>' + (S.pool_n || 0) + '</b> 只</span><span>已打分 <b>' + cs.length + '</b> 只</span><span>候选（≥70）<b>' + picks.length + '</b> 只</span><span>今日仓位 <b>' + pos.layers + ' 层</b></span>';
@@ -124,11 +180,15 @@ function render(S){
   if (!cs.length) {
     $('l2-body').innerHTML = '<div class="muted">暂无打分结果。粘贴代码后点「打分」；无论今日几层仓（包括 0 层空仓），Layer 2 都会全量打分。</div>';
   } else {
-    const head = '<tr><th>代码</th><th>名称</th><th>总分</th>' + DIM.map(d => '<th>' + d[0] + '<small>/' + d[1] + '</small></th>').join('') +
+    const head = '<tr><th>代码</th><th>名称</th><th>总分</th><th>实时涨幅</th>' + DIM.map(d => '<th>' + d[0] + '<small>/' + d[1] + '</small></th>').join('') +
       '<th>竞价换手</th><th>占昨全天</th><th>竞价额(万)</th><th>开盘涨幅</th><th>行业</th><th>形态</th><th></th></tr>';
     const rows = cs.map(x => {
       const d = x.dims || {};
+      const lv = x.live_pct;
+      const lvCls = lv == null ? '' : (lv > 0 ? ' live-up' : (lv < 0 ? ' live-dn' : ''));
+      const lvTxt = lv == null ? '—' : ((lv > 0 ? '+' : '') + Number(lv).toFixed(2) + '%');
       return '<tr class="' + (x.pick ? 'pick' : '') + '"><td class="mono">' + esc(x.code) + '</td><td>' + esc(x.name) + '</td><td class="score">' + x.score + '</td>' +
+        '<td class="live' + lvCls + '" title="现价 ' + (x.live_px != null ? x.live_px : '-') + ' / 昨收 ' + (x.prevclose != null ? x.prevclose : '-') + '">' + lvTxt + '</td>' +
         DIM.map(m => '<td>' + (d[m[0]] == null ? '-' : d[m[0]]) + '</td>').join('') +
         '<td>' + x.r_turn + '%</td><td>' + x.ratio + '%</td><td>' + Math.round(x.amt) + '</td><td>' + x.open_pct + '%</td><td>' + esc(x.hybk) + '</td><td>' +
         (x.lbc ? x.lbc + '板' : (x.y_zb ? '昨炸' : '近3日板')) + '</td><td>' + (x.pick ? '<span class="badge hot">候选</span>' : '') + '</td></tr>';
@@ -189,7 +249,7 @@ async function doScore(){
   try {
     const r = await fetch('/api/auction/score', {method: 'POST', headers: {'Content-Type': 'application/json'}, body: JSON.stringify({text: t})});
     const j = await r.json();
-    if (j.ok) { S = j.state; render(S); $('scoremsg').textContent = '完成：' + (S.cands || []).length + ' 只 · 候选 ' + (S.picks || []).length + ' 只'; }
+    if (j.ok) { S = j.state; render(S); $('scoremsg').textContent = '完成：' + (S.cands || []).length + ' 只' + ((j.unresolved && j.unresolved.length) ? ' · 未识别: ' + j.unresolved.join('、') : '') + ' · 候选 ' + (S.picks || []).length + ' 只'; }
     else { $('scoremsg').textContent = '失败：' + (j.error || '未知'); }
   } catch (e) {
     $('scoremsg').textContent = '打分服务未连接：离线文件只能预览。请刷新页面，或确认云端服务已唤醒';

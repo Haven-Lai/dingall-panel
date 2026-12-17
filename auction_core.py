@@ -34,6 +34,8 @@ CFG = {
     "watch_start": "09:29:50", "watch_end": "09:33:10",
     # 仓位：10 层制，单票上限 3 层；情绪达标 Top1/2/3 = 3/2/1 层；情绪走弱仅 Top1 试仓 1 层
     "layer_plan": [3, 2, 1], "weak_layers": 1,
+    # Layer0: 全市场竞价额 / 昨日同期 >= 该值 且 昨日涨停股竞价均涨幅 > 0 才是正常层数
+    "market_ratio_min": 1.0,
 }
 
 _OPENER = urllib.request.build_opener(urllib.request.ProxyHandler({}))
@@ -290,9 +292,140 @@ def calc_position(switch_on, picks):
                 total, "/".join(str(v) for v in plan[:len(picks)]))}
 
 
+_CODE_RE = r"(?<!\d)(?:60\d{4}|68\d{4}|00\d{4}|30\d{4})(?!\d)"
+_NAME_CACHE = {}
+MARKET_FILE = os.path.join(RUNTIME_DIR, "market_auction.json")
+
+
+def _smartbox_decode(t):
+    if "\\u" in t:
+        try:
+            return t.encode("ascii", "ignore").decode("unicode_escape")
+        except Exception:
+            return t
+    return t
+
+
+def smartbox_lookup(name):
+    """股票名称 -> 6位代码(仅 A 股 60/68/00/30). 腾讯 smartbox 联想, 带内存缓存"""
+    name = (name or "").strip()
+    if len(name) < 2:
+        return None
+    if name in _NAME_CACHE:
+        return _NAME_CACHE[name]
+    hit = None
+    try:
+        raw = http_get("https://smartbox.gtimg.cn/s3/?q=%s&t=all&c=1" % urllib.parse.quote(name),
+                       "https://gu.qq.com/", "utf-8", timeout=5, retries=1)
+        cands = []
+        for mkt, code, nm in re.findall(r"(sh|sz)~(\d{6})~([^~^]+)~", raw):
+            if not code.startswith(("60", "68", "00", "30")):
+                continue
+            nm2 = _smartbox_decode(nm)
+            cands.append((code, nm2))
+            if nm2 == name:
+                hit = code
+                break
+        if not hit and cands:
+            hit = cands[0][0]
+    except Exception:
+        hit = None
+    _NAME_CACHE[name] = hit
+    return hit
+
+
+def resolve_codes(text, name_map=None):
+    """从任意文本识别股票: 6位代码 + 股票名称(名称走腾讯 smartbox) -> (codes, unresolved)"""
+    text = text or ""
+    codes, seen = [], set()
+
+    def add(c):
+        if c and c not in seen:
+            seen.add(c)
+            codes.append(c)
+
+    for c in re.findall(_CODE_RE, text):
+        add(c)
+    tokens = []
+    for seg in re.split(r"[\s,，、;；|/\t\r\n]+", text):
+        seg = re.sub(_CODE_RE, " ", seg)
+        for part in re.split(r"[\s,，、;；|/\t\r\n\(\)（）\[\]【】:：]+", seg):
+            part = re.sub(r"^[\d\.\-\+#\*]+|[\d\.\-\+%#\*]+$", "", part).strip()
+            if len(part) >= 2 and re.search(r"[\u4e00-\u9fff]", part):
+                tokens.append(part)
+    tokens = [t for t in tokens if t not in ("代码", "名称", "股票代码", "股票名称", "最新价", "现价", "涨幅", "涨跌幅", "序号", "行业", "板块", "竞价", "开盘", "市值", "流通市值")]
+    name_map = name_map or {}
+    unresolved = []
+    for tok in tokens:
+        hit = name_map.get(tok)
+        if not hit and len(tok) >= 3:
+            ms = [c for nm, c in name_map.items() if nm and len(nm) >= 3 and (nm in tok or tok in nm)]
+            if len(set(ms)) == 1:
+                hit = ms[0]
+        if not hit:
+            hit = smartbox_lookup(tok)
+        if not hit and re.match(r"^\*?ST", tok):
+            hit = smartbox_lookup(re.sub(r"^\*?ST", "", tok))
+        if hit:
+            add(hit)
+        else:
+            unresolved.append(tok)
+    return codes, unresolved
+
+
 def extract_codes(text):
-    codes = re.findall(r"(?<!\d)(?:60\d{4}|68\d{4}|00\d{4}|30\d{4})(?!\d)", text or "")
-    return list(dict.fromkeys(codes))
+    codes, _ = resolve_codes(text)
+    return codes
+
+
+def _market_archive():
+    try:
+        with open(MARKET_FILE, "r", encoding="utf-8") as f:
+            d = json.load(f)
+            if isinstance(d, dict):
+                return d
+    except Exception:
+        pass
+    return {}
+
+
+def market_auction_wan():
+    """全市场集合竞价成交额(万): 腾讯指数快照 沪(sh000001)+深(sz399001) 成交额之和。仅 9:25-9:30 是竞价额。"""
+    sn = tx_snapshot([("000001", 1), ("399001", 0)])
+    tot = 0.0
+    for c in ("000001", "399001"):
+        x = sn.get(c)
+        if x and x.get("amount"):
+            tot += float(x["amount"])
+    return round(tot, 0) if tot > 0 else None
+
+
+def layer0_market(today=None):
+    """今日全市场竞价额 vs 昨日同期归档 -> (today_wan, prev_wan, prev_date, ratio)"""
+    now = datetime.now()
+    today = today or now.strftime("%Y-%m-%d")
+    hms = now.strftime("%H:%M:%S")
+    arc = _market_archive()
+    today_wan = arc.get(today)
+    if "09:24:30" <= hms <= "09:35:00" and not today_wan:
+        try:
+            v = market_auction_wan()
+            if v:
+                today_wan = v
+                arc[today] = v
+                try:
+                    os.makedirs(RUNTIME_DIR, exist_ok=True)
+                    with open(MARKET_FILE, "w", encoding="utf-8") as f:
+                        json.dump(arc, f, ensure_ascii=False, indent=1)
+                except Exception:
+                    pass
+        except Exception:
+            pass
+    prev_days = [d for d in sorted(arc) if d < today]
+    prev_date = prev_days[-1] if prev_days else None
+    prev_wan = arc.get(prev_date) if prev_date else None
+    ratio = round(today_wan / prev_wan, 3) if (today_wan and prev_wan) else None
+    return today_wan, prev_wan, prev_date, ratio
 
 
 def _pool_record_map(pool):
@@ -384,6 +517,7 @@ def _build_context(codes):
         if s and s["open"] > 0 and s["prevclose"] > 0:
             vals.append((s["open"] / s["prevclose"] - 1) * 100)
     prem = round(sum(vals) / len(vals), 2) if vals else None
+    prem_n = len(vals)
 
     # 候选补齐昨日成交额
     cands = []
@@ -420,7 +554,7 @@ def _build_context(codes):
 
     return {"base": base, "snaps": snaps, "items": [it for it, _ in cands],
             "bk_active": bk_active, "bk_max_lbc": bk_max_lbc, "prem": prem,
-            "zt_n": len(zt_base)}
+            "zt_n": prem_n, "pool_zt_n": len(zt_base)}
 
 
 # ------------------------------------------------------------ 状态存取
@@ -477,16 +611,24 @@ def score_codes(codes):
                 "open_pct": round(opct, 2), "amt": round(s["amount"], 0),
                 "r_turn": round(r_turn, 2), "ratio": round(ratio, 2), "ltsz": s["ltsz"],
                 "lbc": it["lbc"], "y_zt": bool(it["y_zt"]), "y_zb": bool(it["y_zb"]),
-                "oneword": bool(it["oneword"]), "pick": False,
+                "oneword": bool(it["oneword"]),
+                "live_px": s["price"],
+                "live_pct": round((s["price"] / s["prevclose"] - 1) * 100, 2) if s["prevclose"] > 0 else None,
+                "pick": False,
             })
         passed.sort(key=lambda x: -x["score"])
         picks = [x for x in passed if x["score"] >= CFG["min_score"]][:int(CFG["top_n"])]
         for x in picks:
             x["pick"] = True
-        switch_on = prem_ok = None
-        if ctx["prem"] is not None:
-            switch_on = ctx["prem"] > 0
-            prem_ok = switch_on
+        mk_now, mk_prev, mk_prev_date, mk_ratio = layer0_market(today)
+        prem_ok = ctx["prem"] is not None and ctx["prem"] > 0
+        amt_ok = None if mk_ratio is None else (mk_ratio >= float(CFG.get("market_ratio_min", 1.0)))
+        switch_on = bool(prem_ok and (True if amt_ok is None else amt_ok))
+        layer0 = {"zt_premium": ctx["prem"], "zt_n": ctx.get("zt_n"), "prem_ok": prem_ok,
+                  "min_premium": 0.0, "market_amt": mk_now, "prev_amt": mk_prev,
+                  "prev_date": mk_prev_date, "ratio": mk_ratio,
+                  "ratio_min": float(CFG.get("market_ratio_min", 1.0)),
+                  "amt_ok": amt_ok, "ok": switch_on, "enabled": True}
         pos = calc_position(switch_on, picks)
         tracked = picks if picks else passed[:int(CFG["top_n"])]   # 0层也照常跟踪打分前3(观察)
         watch = {}
@@ -497,8 +639,8 @@ def score_codes(codes):
             }
         st = {
             "date": today, "time": now.strftime("%H:%M:%S"), "mode": "list",
-            "base_date": ctx["base"], "pool_n": ctx["zt_n"],
-            "switch_on": switch_on, "zt_premium": ctx["prem"],
+            "base_date": ctx["base"], "pool_n": ctx.get("pool_zt_n", ctx["zt_n"]),
+            "switch_on": switch_on, "zt_premium": ctx["prem"], "layer0": layer0,
             "cands": passed, "picks": picks, "tracked": tracked, "watch": watch,
             "position": pos, "passed_n": len(passed),
         }
@@ -587,6 +729,23 @@ def _update_watch(st, now):
             _save_state_locked(st)
 
 
+def _attach_live(cands):
+    """给打分清单挂实时涨幅: 现价/昨收-1, 2.5s 缓存"""
+    if not cands:
+        return
+    key = ("live", tuple(c["code"] for c in cands))
+
+    def _load():
+        return tx_snapshot([(c["code"], 1 if c["code"].startswith(("6", "9")) else 0) for c in cands])
+
+    snaps = _cached(key, 2.5, _load)
+    for c in cands:
+        x = snaps.get(c["code"])
+        if x and x.get("price", 0) > 0 and x.get("prevclose", 0) > 0:
+            c["live_px"] = x["price"]
+            c["live_pct"] = round((x["price"] / x["prevclose"] - 1) * 100, 2)
+
+
 def state_payload():
     now = datetime.now()
     today = now.strftime("%Y-%m-%d")
@@ -603,6 +762,10 @@ def state_payload():
             pass
     cands = st.get("cands") or []
     picks = st.get("picks") or []
+    try:
+        _attach_live(cands)
+    except Exception:
+        pass
     pos = st.get("position") or calc_position(st.get("switch_on"), picks)
     sw = st.get("switch_on")
     return {
@@ -616,6 +779,7 @@ def state_payload():
         "pool_n": st.get("pool_n") or 0,
         "switch_on": sw,
         "zt_premium": st.get("zt_premium"),
+        "layer0": st.get("layer0") or None,
         "position": pos,
         "passed_n": len(cands),
         "cands": cands,
@@ -628,11 +792,12 @@ def state_payload():
 
 
 def score_text(text):
-    codes = extract_codes(text)
+    codes, unresolved = resolve_codes(text, None)
     if not codes:
-        return {"ok": False, "error": "没解析到 6 位代码（需 60/68/00/30 开头）"}
+        hint = ("识别到名称但没匹配到 A 股: %s" % "、".join(unresolved[:6])) if unresolved else "没解析到股票代码或名称（支持 6 位代码 / 股票名称）"
+        return {"ok": False, "error": hint, "unresolved": unresolved}
     try:
         score_codes(codes)
     except Exception as e:
         return {"ok": False, "error": "%s: %s" % (type(e).__name__, str(e)[:200])}
-    return {"ok": True, "codes": codes, "state": state_payload()}
+    return {"ok": True, "codes": codes, "unresolved": unresolved, "state": state_payload()}
