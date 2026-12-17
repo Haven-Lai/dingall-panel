@@ -164,7 +164,8 @@ function render(S){
       + card('昨日同期竞价额', yi(prevWan), prevWan == null ? 'na' : '', prevSub)
       + card('今日 ÷ 昨日同期', ratioTxt, ratioCls, ratioSub + ' · ' + amtSub);
     $('l0-hint').textContent = L0.enabled === false ? 'Layer 0 条件已关闭（按正常层数执行）' :
-      (L0.ok ? '两条同时满足 → 正常层数（3/2/1 层）' : (L0.ok === false ? '至少一条不满足 → 今日仅最高分 1 层试仓' : '待判定'));
+      (L0.ok ? ((L0.amt_ok == null && L0.prem_ok) ? '① 达标、② 待归档 → 暂按正常层数（首日无同期）' : '两条同时满足 → 正常层数（3/2/1 层）')
+             : (L0.ok === false ? (L0.prem_ok === false ? '① 情绪不达标 → 今日仅最高分 1 层试仓' : '② 竞价额不足昨日同期 → 今日仅最高分 1 层试仓') : '待判定'));
   }
   $('l0-note').innerHTML = '<b>Layer 0 说明：</b>仓位总开关，在 Layer 1 硬筛前先决定“今天敢用几层仓”。' +
     '① <b>昨日涨停股今日竞价平均涨幅</b>：昨日涨停池全部个股今日 9:25 的（开盘价÷昨收−1）算术平均，>0 说明昨日打板资金今天还能高开走人、接力情绪未退；≤0 说明闷杀、情绪走弱。' +
