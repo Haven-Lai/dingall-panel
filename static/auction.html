@@ -1,6 +1,6 @@
 <!doctype html>
 <html lang="zh-CN"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
-<title>竞价工作台 Layer 0–4</title>
+<title>N5-DeepS-Layer 工作台</title>
 <style>
 *{box-sizing:border-box}
 body{margin:0;background:#f3f5f8;color:#18202b;font:14px/1.6 "Microsoft YaHei","PingFang SC",sans-serif}
@@ -70,7 +70,7 @@ td.live-dn{color:#137a3d}
 </style></head>
 <body><div class="wrap">
 <header>
-  <div><h1>集合竞价 · Layer 0–4 工作台</h1><div class="sub" id="hd-sub"></div></div>
+  <div><h1>N5-DeepS-Layer 工作台</h1><div class="sub" id="hd-sub"></div></div>
   <div id="sw"></div>
 </header>
 <div id="banner"></div>
@@ -79,7 +79,6 @@ td.live-dn{color:#137a3d}
   <div class="lh"><span class="no">Layer 0</span><h2>环境判定 · 今日几层仓</h2><span class="hint" id="l0-hint"></span></div>
   <div class="body">
     <div class="l0grid" id="l0-cards"></div>
-    <div class="note" id="l0-note"></div>
   </div>
 </section>
 
@@ -148,7 +147,6 @@ function render(S){
   const premCls = l0prem == null ? 'na' : (L0.prem_ok ? 'pass' : 'fail');
   const ratioMin = (L0.ratio_min != null ? L0.ratio_min : 1.0);
   const card = (k, v, vcls, sub) => '<div class="mcard"><div class="k">' + k + '</div><div class="v ' + vcls + '">' + v + '</div><div class="s">' + sub + '</div></div>';
-  const posTxt = pos.layers > 0 ? ('今日 ' + pos.layers + ' 层仓') : '今日 0 层仓（空仓）';
   if (!S.layer0 && S.zt_premium == null) {
     $('l0-cards').innerHTML = '<div class="muted">尚未判定：9:25 完成打分后写入 Layer 0 数据（昨日涨停股今日竞价均涨幅 / 全市场竞价额 vs 昨日同期）。</div>';
     $('l0-hint').textContent = '等待 9:25 判定';
@@ -163,14 +161,11 @@ function render(S){
       + card('② 全市场今日竞价额', yi(amtWan), amtWan == null ? 'na' : '', '9:25 沪+深集合竞价成交额')
       + card('昨日同期竞价额', yi(prevWan), prevWan == null ? 'na' : '', prevSub)
       + card('今日 ÷ 昨日同期', ratioTxt, ratioCls, ratioSub + ' · ' + amtSub);
-    $('l0-hint').textContent = L0.enabled === false ? 'Layer 0 条件已关闭（按正常层数执行）' :
-      (L0.ok ? ((L0.amt_ok == null && L0.prem_ok) ? '① 达标、② 待归档 → 暂按正常层数（首日无同期）' : '两条同时满足 → 正常层数（3/2/1 层）')
+    const hintTxt = L0.enabled === false ? '条件已关闭 → 正常层数（3/2/1 层）' :
+      (L0.ok ? ((L0.amt_ok == null && L0.prem_ok) ? '① 达标、② 待归档 → 暂按正常层数' : '两条同时满足 → 正常层数（3/2/1 层）')
              : (L0.ok === false ? (L0.prem_ok === false ? '① 情绪不达标 → 今日仅最高分 1 层试仓' : '② 竞价额不足昨日同期 → 今日仅最高分 1 层试仓') : '待判定'));
+    $('l0-hint').textContent = '结论：' + hintTxt;
   }
-  $('l0-note').innerHTML = '<b>Layer 0 说明：</b>仓位总开关，在 Layer 1 硬筛前先决定“今天敢用几层仓”。' +
-    '① <b>昨日涨停股今日竞价平均涨幅</b>：昨日涨停池全部个股今日 9:25 的（开盘价÷昨收−1）算术平均，>0 说明昨日打板资金今天还能高开走人、接力情绪未退；≤0 说明闷杀、情绪走弱。' +
-    '② <b>全市场竞价额 ≥ 昨日同期</b>：今日 9:25 沪市+深市集合竞价成交额（腾讯指数快照成交额之和）÷ 昨日 9:25 同口径归档值，≥1 说明有增量资金，不是存量互掏口袋。昨日同期值由系统在每日 9:25–9:35 自动归档（market_auction.json）；首日无归档时该项显示“—”，此时只按 ① 判定。' +
-    '两条同时满足 → 正常层数（≥70 分候选 Top1/2/3 = 3/2/1 层，合计 6 层）；任一不满足 → 只给最高分标的 1 层试仓；无 ≥70 分候选 → 0 层（空仓，但 Layer 1–4 照常执行）。当前判定：<b>' + esc(posTxt) + '</b>。';
 
   $('query').textContent = S.query || '';
   $('l1-hint').textContent = cs.length ? '本次来源：问财清单 · ' + cs.length + ' 只' : '尚未接收清单';
@@ -181,8 +176,8 @@ function render(S){
   if (!cs.length) {
     $('l2-body').innerHTML = '<div class="muted">暂无打分结果。粘贴代码后点「打分」；无论今日几层仓（包括 0 层空仓），Layer 2 都会全量打分。</div>';
   } else {
-    const head = '<tr><th>代码</th><th>名称</th><th>总分</th><th>实时涨幅</th>' + DIM.map(d => '<th>' + d[0] + '<small>/' + d[1] + '</small></th>').join('') +
-      '<th>竞价换手</th><th>占昨全天</th><th>竞价额(万)</th><th>开盘涨幅</th><th>行业</th><th>形态</th><th></th></tr>';
+    const head = '<tr><th>代码</th><th>名称</th><th>总分</th><th>实时涨幅</th><th>开盘涨幅</th>' + DIM.map(d => '<th>' + d[0] + '<small>/' + d[1] + '</small></th>').join('') +
+      '<th>竞价换手</th><th>占昨全天</th><th>竞价额(万)</th><th>行业</th><th>形态</th><th></th></tr>';
     const rows = cs.map(x => {
       const d = x.dims || {};
       const lv = x.live_pct;
@@ -190,8 +185,9 @@ function render(S){
       const lvTxt = lv == null ? '—' : ((lv > 0 ? '+' : '') + Number(lv).toFixed(2) + '%');
       return '<tr class="' + (x.pick ? 'pick' : '') + '"><td class="mono">' + esc(x.code) + '</td><td>' + esc(x.name) + '</td><td class="score">' + x.score + '</td>' +
         '<td class="live' + lvCls + '" title="现价 ' + (x.live_px != null ? x.live_px : '-') + ' / 昨收 ' + (x.prevclose != null ? x.prevclose : '-') + '">' + lvTxt + '</td>' +
+        '<td>' + x.open_pct + '%</td>' +
         DIM.map(m => '<td>' + (d[m[0]] == null ? '-' : d[m[0]]) + '</td>').join('') +
-        '<td>' + x.r_turn + '%</td><td>' + x.ratio + '%</td><td>' + Math.round(x.amt) + '</td><td>' + x.open_pct + '%</td><td>' + esc(x.hybk) + '</td><td>' +
+        '<td>' + x.r_turn + '%</td><td>' + x.ratio + '%</td><td>' + Math.round(x.amt) + '</td><td>' + esc(x.hybk) + '</td><td>' +
         (x.lbc ? x.lbc + '板' : (x.y_zb ? '昨炸' : '近3日板')) + '</td><td>' + (x.pick ? '<span class="badge hot">候选</span>' : '') + '</td></tr>';
     }).join('');
     $('l2-body').innerHTML = '<table>' + head + rows + '</table>';
