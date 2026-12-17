@@ -488,8 +488,9 @@ def score_codes(codes):
             switch_on = ctx["prem"] > 0
             prem_ok = switch_on
         pos = calc_position(switch_on, picks)
+        tracked = picks if picks else passed[:int(CFG["top_n"])]   # 0层也照常跟踪打分前3(观察)
         watch = {}
-        for x in picks:
+        for x in tracked:
             watch[x["code"]] = {
                 "name": x["name"], "op": x["open"], "limit_up": x["limit_up"],
                 "max_high": x["open"], "pullback": False, "wave": False, "status": "等待",
@@ -498,7 +499,7 @@ def score_codes(codes):
             "date": today, "time": now.strftime("%H:%M:%S"), "mode": "list",
             "base_date": ctx["base"], "pool_n": ctx["zt_n"],
             "switch_on": switch_on, "zt_premium": ctx["prem"],
-            "cands": passed, "picks": picks, "watch": watch,
+            "cands": passed, "picks": picks, "tracked": tracked, "watch": watch,
             "position": pos, "passed_n": len(passed),
         }
         globals()["_STATE"] = st
@@ -511,7 +512,7 @@ def score_codes(codes):
 # ------------------------------------------------------------ Layer3 盘口确认
 def _update_watch(st, now):
     """9:30-9:33 盘口状态机；由 /api/auction/state 轮询驱动，1.5s 节流。"""
-    picks = st.get("picks") or []
+    picks = st.get("tracked") or st.get("picks") or []
     watch = st.get("watch") or {}
     if not picks:
         return
@@ -619,6 +620,7 @@ def state_payload():
         "passed_n": len(cands),
         "cands": cands,
         "picks": picks,
+        "tracked": st.get("tracked") or (picks if picks else cands[:int(CFG["top_n"])]),
         "watch": st.get("watch") or {},
         "stats": {},
         "non_auction": not (now.hour == 9 and 24 <= now.minute <= 36),
