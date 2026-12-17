@@ -1,0 +1,636 @@
+# -*- coding: utf-8 -*-
+"""集合竞价四层工作台 - 云端核心 (纯标准库)
+
+给 dingall-panel (Render) 用：
+  - 问财 Layer1 语句生成
+  - 粘贴问财清单 -> 腾讯快照 + 东财涨停/炸板池 + 日K -> Layer2 六维打分
+  - 9:30-9:33 盘口确认状态机 (回踩不破开盘价 / 二次上冲创新高 / 跌破放弃 / 封板)
+  - 今日仓位用「层」直接给出 (10层制, 单票上限3层), 空仓也照常打分和监控
+"""
+import os
+import re
+import json
+import time
+import threading
+import urllib.request
+import urllib.parse
+from concurrent.futures import ThreadPoolExecutor
+from datetime import datetime
+
+BASE_DIR = os.path.dirname(os.path.abspath(__file__))
+RUNTIME_DIR = os.path.join(BASE_DIR, ".runtime")
+STATE_FILE = os.path.join(RUNTIME_DIR, "auction_state.json")
+
+CFG = {
+    "ltsz_min": 30.0, "ltsz_max": 300.0,
+    "min_amt": 3000.0,
+    "r_turn_min": 1.0,
+    "ratio_min": 8.0, "ratio_max": 25.0,
+    "open_pct_min": 3.0, "open_pct_max": 8.0,
+    "exclude_oneword": True, "exclude_zb": True,
+    "max_pool_3d": 3,
+    "min_score": 70.0, "top_n": 3,
+    "pullback_band": 1.005, "abandon_line": 0.985, "breakout_confirm": 1.015,
+    "watch_start": "09:29:50", "watch_end": "09:33:10",
+    # 仓位：10 层制，单票上限 3 层；情绪达标 Top1/2/3 = 3/2/1 层；情绪走弱仅 Top1 试仓 1 层
+    "layer_plan": [3, 2, 1], "weak_layers": 1,
+}
+
+_OPENER = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+_CACHE = {}
+_CACHE_LOCK = threading.Lock()
+_SCORE_LOCK = threading.Lock()
+_STATE_LOCK = threading.Lock()
+_STATE = None
+_LAST_WATCH = {"ts": 0.0, "date": None}
+
+
+# ------------------------------------------------------------ 基础抓取
+def http_get(url, ref="", enc="utf-8", timeout=7, retries=2):
+    last = None
+    for i in range(retries + 1):
+        try:
+            req = urllib.request.Request(url, headers={
+                "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36",
+                "Referer": ref or "https://quote.eastmoney.com/",
+                "Connection": "close",
+            })
+            return _OPENER.open(req, timeout=timeout).read().decode(enc, "ignore")
+        except Exception as e:
+            last = e
+            time.sleep(0.25 * (i + 1))
+    raise last
+
+
+def _cached(key, ttl, fn):
+    now = time.time()
+    with _CACHE_LOCK:
+        hit = _CACHE.get(key)
+        if hit and now - hit[0] < ttl:
+            return hit[1]
+    val = fn()
+    with _CACHE_LOCK:
+        _CACHE[key] = (time.time(), val)
+    return val
+
+
+def tx_code(code, mkt=None):
+    if mkt in (0, "0"):
+        return "sz" + code
+    if mkt in (1, "1"):
+        return "sh" + code
+    if code.startswith(("6", "9", "5")):
+        return "sh" + code
+    if code.startswith(("4", "8")):
+        return "bj" + code
+    return "sz" + code
+
+
+# ------------------------------------------------------------ 行情/数据源
+def tx_snapshot(codes_mkt):
+    """腾讯批量快照 -> {code: dict}。字段索引见本地 auction_agent.tx_snapshot。"""
+    out = {}
+    full = [tx_code(c, m) for c, m in codes_mkt]
+    for i in range(0, len(full), 60):
+        chunk = full[i:i + 60]
+        raw = http_get("http://qt.gtimg.cn/q=" + ",".join(chunk), "http://gu.qq.com/",
+                       "gbk", timeout=5, retries=1)
+        for seg in raw.split(";"):
+            seg = seg.strip()
+            if "=" not in seg or '"' not in seg:
+                continue
+            try:
+                body = seg.split('="', 1)[1].rstrip('"')
+                f = body.split("~")
+                if len(f) < 49:
+                    continue
+                code = f[2]
+                out[code] = {
+                    "code": code, "name": f[1], "price": float(f[3]), "prevclose": float(f[4]),
+                    "open": float(f[5]), "vol": float(f[6] or 0), "ts": f[30], "high": float(f[33]),
+                    "low": float(f[34]), "amount": float(f[37] or 0), "turnover": float(f[38] or 0),
+                    "ltsz": float(f[44] or 0), "limit_up": float(f[47] or 0),
+                }
+            except Exception:
+                continue
+    return out
+
+
+def tx_kline(txc, n=3):
+    """腾讯日K。web.ifzq 已被 WAF 拦(501)，走 proxy.finance.qq.com 同源接口。
+    行结构: [date, open, close, high, low, volume(手), {}, 换手率, 成交额(万), ...]"""
+    urls = [
+        "https://proxy.finance.qq.com/ifzqgtimg/appstock/app/newfqkline/get?param=%s,day,,,%d,qfq" % (txc, n),
+        "https://web.ifzq.gtimg.cn/appstock/app/fqkline/get?param=%s,day,,,%d,qfq" % (txc, n),
+    ]
+    last = None
+    for url in urls:
+        try:
+            d = json.loads(http_get(url, "https://gu.qq.com/", timeout=6))
+            node = (d.get("data") or {}).get(txc) or {}
+            rows = node.get("qfqday") or node.get("day") or []
+            if rows:
+                return rows
+        except Exception as e:
+            last = e
+    if last:
+        raise last
+    return []
+
+
+def trade_dates(n=12):
+    def _load():
+        rows = tx_kline("sh000001", n)
+        return [r[0] for r in rows]
+    return _cached(("trade_dates", n), 1800, _load)
+
+
+def em_kline_amount(code):
+    """东财日K: [(date, close, amount元), ...]"""
+    secid = ("1." if code.startswith(("6", "9")) else "0.") + code
+    path = ("/api/qt/stock/kline/get?secid=%s"
+            "&fields1=f1&fields2=f51,f53,f57&klt=101&fqt=1&end=20500101&lmt=4" % secid)
+    last = None
+    for host in ("https://push2his.eastmoney.com", "https://push2.eastmoney.com"):
+        try:
+            d = json.loads(http_get(host + path, timeout=5, retries=1))
+            rows = []
+            for k in ((d.get("data") or {}).get("klines") or []):
+                p = k.split(",")
+                rows.append((p[0], float(p[1]), float(p[2])))
+            if rows:
+                return rows
+        except Exception as e:
+            last = e
+    raise last or RuntimeError("no kline")
+
+
+def em_pool(date8, kind="zt"):
+    """东财涨停(zt)/炸板(zb)池, 按日期缓存 20 分钟"""
+    def _load():
+        out, pn = [], 0
+        while True:
+            url = ("https://push2ex.eastmoney.com/getTopic%sPool?ut=7eea3edcaed734bea9cbfc24409ed989"
+                   "&dpt=wz.ztzt&Pageindex=%d&pagesize=100&sort=fbt%%3Aasc&date=%s"
+                   % (kind.upper(), pn, date8))
+            d = json.loads(http_get(url, "https://quote.eastmoney.com/ztb/detail", timeout=6))
+            data = d.get("data") or {}
+            pool = data.get("pool") or []
+            out += pool
+            if not pool or len(out) >= (data.get("tc") or 0):
+                break
+            pn += 1
+        return out
+    return _cached(("pool", date8, kind), 1200, _load)
+
+
+def prev_amount(code, base):
+    """取 code 在 base 日的(收盘价, 成交额万)：腾讯日K(带成交额万) -> 东财日K -> 量×四价均估算"""
+    def _load():
+        try:
+            for row in reversed(tx_kline(tx_code(code), 5)):
+                if row[0] == base:
+                    c = float(row[2])
+                    if len(row) > 8 and str(row[8]).strip():
+                        try:
+                            amt = float(row[8])
+                            if amt > 0:
+                                return c, amt
+                        except Exception:
+                            pass
+                    o, h, l_, v = float(row[1]), float(row[3]), float(row[4]), float(row[5])
+                    return c, v * 100 * ((o + h + l_ + c) / 4.0) / 1e4
+        except Exception:
+            pass
+        try:
+            for dt, close, amt in reversed(em_kline_amount(code)):
+                if dt == base:
+                    return close, amt / 1e4
+        except Exception:
+            pass
+        return None, None
+    return _cached(("prev", code, base), 1800, _load)
+
+
+# ------------------------------------------------------------ 问财语句
+def _n(v):
+    return "%g" % float(v)
+
+
+def hwencai_stmt(over=None):
+    c = dict(CFG)
+    if over:
+        c.update(over)
+    return ("近3日有涨停，流通市值大于%.0f亿小于%.0f亿，非ST，非北交所，今日集合竞价成交额大于%.0f万，"
+            "集合竞价成交额/流通市值大于%s%%，集合竞价成交额/昨日成交额大于%s%%小于%s%%，"
+            "今日开盘涨幅大于%s%%小于%s%%，今日开盘未涨停，昨日非一字涨停，昨日换手率大于1.5%%" % (
+                c["ltsz_min"], c["ltsz_max"], c["min_amt"], _n(c["r_turn_min"]),
+                _n(c["ratio_min"]), _n(c["ratio_max"]),
+                _n(c["open_pct_min"]), _n(c["open_pct_max"])))
+
+
+# ------------------------------------------------------------ Layer2 打分
+def score_of(it, s, bk_active, bk_max_lbc):
+    r_turn = s["amount"] / (s["ltsz"] * 100) if s["ltsz"] else 0
+    ratio = s["amount"] / it["y_amt"] * 100 if it.get("y_amt") else 0
+    open_pct = (s["open"] / s["prevclose"] - 1) * 100 if s["prevclose"] else 0
+    if r_turn < 1.0:
+        d1 = 5
+    elif r_turn < 1.5:
+        d1 = 15
+    elif r_turn <= 2.5:
+        d1 = 25
+    else:
+        d1 = 18
+    if 10 <= ratio <= 20:
+        d2 = 20
+    elif 8 <= ratio <= 25:
+        d2 = 14
+    else:
+        d2 = 4
+    if 4 <= open_pct <= 7:
+        d3 = 15
+    elif 3 <= open_pct <= 8:
+        d3 = 9
+    elif open_pct > 8:
+        d3 = 5
+    else:
+        d3 = 0
+    if it["y_zt"]:
+        lbc = it["lbc"]
+        d4 = 20 if lbc == 1 else 14 if lbc == 2 else 8 if lbc == 3 else 4
+        if it.get("fund_ratio", 0) >= 1.0:
+            d4 = min(20, d4 + 5)
+    else:
+        d4 = 6
+    n = bk_active.get(it["hybk"], 0)
+    d5 = 15 if n >= 2 else (8 if n == 1 else 0)
+    d6 = 5 if (it["lbc"] >= 2 and it["lbc"] == bk_max_lbc.get(it["hybk"], 0)) else 0
+    dims = {"竞价换手": d1, "占比": d2, "开盘涨幅": d3, "昨日形态": d4, "题材联动": d5, "身位": d6}
+    return round(d1 + d2 + d3 + d4 + d5 + d6, 1), dims
+
+
+def calc_position(switch_on, picks):
+    per = {}
+    if not picks or switch_on is None:
+        return {"layers": 0, "per_code": per, "unit": "10层制",
+                "text": "今日 0 层仓（尚未打分或无 ≥%d 分候选）" % CFG["min_score"]}
+    if switch_on is False:
+        per[picks[0]["code"]] = int(CFG["weak_layers"])
+        total = int(CFG["weak_layers"])
+        return {"layers": total, "per_code": per, "unit": "10层制",
+                "text": "今日 %d 层仓（情绪走弱，仅最高分试仓）" % total}
+    plan = CFG["layer_plan"]
+    total = 0
+    for i, x in enumerate(picks[:len(plan)]):
+        per[x["code"]] = int(plan[i])
+        total += int(plan[i])
+    return {"layers": total, "per_code": per, "unit": "10层制",
+            "text": "今日 %d 层仓（Top1/2/3 = %s 层，单票上限3层）" % (
+                total, "/".join(str(v) for v in plan[:len(picks)]))}
+
+
+def extract_codes(text):
+    codes = re.findall(r"(?<!\d)(?:60\d{4}|68\d{4}|00\d{4}|30\d{4})(?!\d)", text or "")
+    return list(dict.fromkeys(codes))
+
+
+def _pool_record_map(pool):
+    m = {}
+    for x in pool or []:
+        c = str(x.get("c") or "").strip()
+        if c:
+            m[c] = x
+    return m
+
+
+def _item_from_pool(code, x):
+    if not x:
+        return {"code": code, "name": code, "mkt": 1 if code.startswith(("6", "9")) else 0,
+                "hybk": "其他", "y_zt": False, "y_zb": False, "lbc": 0,
+                "y_hs": None, "fbt": None, "fund_ratio": 0.0, "oneword": False}
+    return {
+        "code": code, "name": (x.get("n") or code).strip(),
+        "mkt": x.get("m", 1 if code.startswith(("6", "9")) else 0),
+        "hybk": (x.get("hybk") or "其他").strip() or "其他",
+        "y_zt": True,
+        "y_zb": False,
+        "lbc": int(x.get("lbc") or 1),
+        "y_hs": x.get("hs"),
+        "fbt": x.get("fbt"),
+        "fund_ratio": round((x.get("fund") or 0) / (x.get("ltsz") or 1) * 100, 2),
+        "oneword": bool((x.get("fbt") or 0) <= 92510 or (x.get("hs") is not None and float(x.get("hs") or 99) < 1.5)),
+    }
+
+
+def _build_context(codes):
+    now = datetime.now()
+    today8 = now.strftime("%Y%m%d")
+    dates = trade_dates(12)
+    if not dates:
+        raise RuntimeError("无法获取交易日历(腾讯指数K线)")
+    prev_dates = [d for d in dates if d.replace("-", "") < today8]
+    base = prev_dates[-1] if prev_dates else dates[-1]
+    base8 = base.replace("-", "")
+    idx = dates.index(base) if base in dates else len(dates) - 1
+    window = dates[max(0, idx - int(CFG["max_pool_3d"]) + 1):idx + 1]
+
+    # 并发拉近3日涨停池 + 昨日炸板池
+    jobs = [(d.replace("-", ""), "zt") for d in window] + [(base8, "zb")]
+    with ThreadPoolExecutor(max_workers=4) as ex:
+        results = dict(zip(jobs, ex.map(lambda j: em_pool(j[0], j[1]), jobs)))
+    zt_maps = {d8: _pool_record_map(results[(d8, "zt")]) for d8 in (d.replace("-", "") for d in window)}
+    zb_map = _pool_record_map(results[(base8, "zb")])
+    zt_base = zt_maps[base8]
+
+    last_zt = {}
+    for d8 in [d.replace("-", "") for d in window]:
+        for c, x in zt_maps[d8].items():
+            last_zt[c] = (d8, x)
+
+    # 候选 + 昨日涨停池(算板块活跃度/昨日涨停溢价) 一起取快照
+    universe = list(dict.fromkeys(list(codes) + list(zt_base.keys())))
+    u_mkt = []
+    for c in universe:
+        if c in last_zt:
+            x = last_zt[c][1]
+            u_mkt.append((c, x.get("m", 1 if c.startswith(("6", "9")) else 0)))
+        else:
+            u_mkt.append((c, 1 if c.startswith(("6", "9")) else 0))
+    snaps = tx_snapshot(u_mkt) if u_mkt else {}
+
+    bk_active, bk_max_lbc = {}, {}
+    for c in universe:
+        s = snaps.get(c)
+        if not s or s["open"] <= 0 or s["amount"] <= 0 or not s["prevclose"]:
+            continue
+        opct = (s["open"] / s["prevclose"] - 1) * 100
+        if c in zt_base:
+            x = zt_base[c]
+            hybk = (x.get("hybk") or "其他").strip() or "其他"
+            lbc = int(x.get("lbc") or 1)
+        else:
+            z = last_zt.get(c)
+            hybk = ((z[1].get("hybk") or "其他").strip() if z else "其他") or "其他"
+            lbc = 0
+        if s["amount"] >= CFG["min_amt"] and opct >= 2.0 and hybk != "其他":
+            bk_active[hybk] = bk_active.get(hybk, 0) + 1
+        bk_max_lbc[hybk] = max(bk_max_lbc.get(hybk, 0), lbc)
+
+    # 昨日涨停股今日竞价平均涨幅(情绪/仓位)
+    vals = []
+    for c in zt_base:
+        s = snaps.get(c)
+        if s and s["open"] > 0 and s["prevclose"] > 0:
+            vals.append((s["open"] / s["prevclose"] - 1) * 100)
+    prem = round(sum(vals) / len(vals), 2) if vals else None
+
+    # 候选补齐昨日成交额
+    cands = []
+    missing_amt = []
+    for c in codes:
+        x = zt_base.get(c)
+        it = _item_from_pool(c, x)
+        if x:
+            it["close"] = float(x.get("p") or 0) / 1000.0
+            it["y_amt"] = float(x.get("amount") or 0) / 1e4 if x.get("amount") else None
+        else:
+            it["close"] = None
+            it["y_amt"] = None
+            z = last_zt.get(c)
+            if z:
+                zx = z[1]
+                it["hybk"] = (zx.get("hybk") or "其他").strip() or "其他"
+                it["y_zb"] = c in zb_map
+                it["last_zt_date"] = "%s-%s-%s" % (z[0][:4], z[0][4:6], z[0][6:8])
+                if it["y_zb"]:
+                    it["name"] = (zx.get("n") or c).strip()
+            else:
+                it["y_zb"] = c in zb_map
+        if not it["y_amt"]:
+            missing_amt.append(c)
+        cands.append((it, c))
+    if missing_amt:
+        with ThreadPoolExecutor(max_workers=6) as ex:
+            res = list(ex.map(lambda c: prev_amount(c, base), missing_amt))
+        amt_map = dict(zip(missing_amt, res))
+        for it, c in cands:
+            if not it["y_amt"] and c in amt_map:
+                it["close"], it["y_amt"] = amt_map[c]
+
+    return {"base": base, "snaps": snaps, "items": [it for it, _ in cands],
+            "bk_active": bk_active, "bk_max_lbc": bk_max_lbc, "prem": prem,
+            "zt_n": len(zt_base)}
+
+
+# ------------------------------------------------------------ 状态存取
+def _save_state_locked(st):
+    try:
+        os.makedirs(RUNTIME_DIR, exist_ok=True)
+        tmp = STATE_FILE + ".tmp"
+        with open(tmp, "w", encoding="utf-8") as f:
+            json.dump(st, f, ensure_ascii=False)
+        os.replace(tmp, STATE_FILE)
+    except Exception:
+        pass
+
+
+def _load_state_locked():
+    global _STATE
+    if _STATE is not None:
+        return _STATE
+    try:
+        with open(STATE_FILE, "r", encoding="utf-8") as f:
+            d = json.load(f)
+        if isinstance(d, dict):
+            _STATE = d
+            return _STATE
+    except Exception:
+        pass
+    _STATE = {"date": None, "mode": None, "cands": [], "picks": [], "watch": {}}
+    return _STATE
+
+
+def score_codes(codes):
+    """问财清单 -> Layer2 打分 -> 仓位/候选/观察初始化 -> 存状态"""
+    with _SCORE_LOCK:
+        codes = list(dict.fromkeys(codes or []))
+        ctx = _build_context(codes)
+        now = datetime.now()
+        today = now.strftime("%Y-%m-%d")
+        passed = []
+        for it in ctx["items"]:
+            c = it["code"]
+            s = ctx["snaps"].get(c)
+            if not s or not it.get("y_amt"):
+                continue
+            if s["ltsz"] <= 0 or s["prevclose"] <= 0:
+                continue
+            sc, dims = score_of(it, s, ctx["bk_active"], ctx["bk_max_lbc"])
+            r_turn = s["amount"] / (s["ltsz"] * 100)
+            ratio = s["amount"] / it["y_amt"] * 100
+            opct = (s["open"] / s["prevclose"] - 1) * 100
+            passed.append({
+                "code": c, "name": s.get("name") or it.get("name") or c, "hybk": it["hybk"],
+                "score": sc, "dims": dims,
+                "open": s["open"], "prevclose": s["prevclose"], "limit_up": s["limit_up"],
+                "open_pct": round(opct, 2), "amt": round(s["amount"], 0),
+                "r_turn": round(r_turn, 2), "ratio": round(ratio, 2), "ltsz": s["ltsz"],
+                "lbc": it["lbc"], "y_zt": bool(it["y_zt"]), "y_zb": bool(it["y_zb"]),
+                "oneword": bool(it["oneword"]), "pick": False,
+            })
+        passed.sort(key=lambda x: -x["score"])
+        picks = [x for x in passed if x["score"] >= CFG["min_score"]][:int(CFG["top_n"])]
+        for x in picks:
+            x["pick"] = True
+        switch_on = prem_ok = None
+        if ctx["prem"] is not None:
+            switch_on = ctx["prem"] > 0
+            prem_ok = switch_on
+        pos = calc_position(switch_on, picks)
+        watch = {}
+        for x in picks:
+            watch[x["code"]] = {
+                "name": x["name"], "op": x["open"], "limit_up": x["limit_up"],
+                "max_high": x["open"], "pullback": False, "wave": False, "status": "等待",
+            }
+        st = {
+            "date": today, "time": now.strftime("%H:%M:%S"), "mode": "list",
+            "base_date": ctx["base"], "pool_n": ctx["zt_n"],
+            "switch_on": switch_on, "zt_premium": ctx["prem"],
+            "cands": passed, "picks": picks, "watch": watch,
+            "position": pos, "passed_n": len(passed),
+        }
+        globals()["_STATE"] = st
+        _LAST_WATCH["ts"] = 0.0
+        with _STATE_LOCK:
+            _save_state_locked(st)
+        return st
+
+
+# ------------------------------------------------------------ Layer3 盘口确认
+def _update_watch(st, now):
+    """9:30-9:33 盘口状态机；由 /api/auction/state 轮询驱动，1.5s 节流。"""
+    picks = st.get("picks") or []
+    watch = st.get("watch") or {}
+    if not picks:
+        return
+    today = now.strftime("%Y-%m-%d")
+    if st.get("date") != today:
+        return
+    hms = now.strftime("%H:%M:%S")
+    if hms < CFG["watch_start"]:
+        return
+    waiting = [x for x in picks if (watch.get(x["code"]) or {}).get("status", "等待") == "等待"]
+    if not waiting:
+        return
+    if hms > CFG["watch_end"]:
+        for x in picks:
+            w = watch.get(x["code"])
+            if w and w.get("status") == "等待":
+                w["status"] = "窗口结束"
+        st["watch"] = watch
+        with _STATE_LOCK:
+            _save_state_locked(st)
+        return
+    if time.time() - _LAST_WATCH["ts"] < 1.5 and _LAST_WATCH["date"] == today:
+        return
+    _LAST_WATCH["ts"] = time.time()
+    _LAST_WATCH["date"] = today
+    pairs = [(x["code"], 1 if x["code"].startswith(("6", "9")) else 0) for x in waiting]
+    try:
+        snaps = tx_snapshot(pairs)
+    except Exception:
+        return
+    changed = False
+    for x in waiting:
+        c = x["code"]
+        w = watch.get(c) or {"name": x["name"], "op": x["open"], "limit_up": x["limit_up"],
+                             "max_high": x["open"], "pullback": False, "wave": False, "status": "等待"}
+        watch[c] = w
+        s = snaps.get(c)
+        if not s or s["price"] <= 0:
+            continue
+        px, op, hi, lo, lu = s["price"], w["op"], s["high"], s["low"], w["limit_up"]
+        w["max_high"] = max(w.get("max_high", op), hi)
+        if lo <= op * CFG["pullback_band"]:
+            w["pullback"] = True
+        if hi >= op * CFG["breakout_confirm"] and lo <= hi * 0.99:
+            w["wave"] = True
+        w["last_px"] = round(px, 2)
+        if lu and px >= lu * 0.999:
+            w["status"] = "封板"
+            changed = True
+            continue
+        if px < op * CFG["abandon_line"]:
+            w["status"] = "放弃"
+            changed = True
+            continue
+        avg = (s["amount"] * 10000.0 / (s["vol"] * 100.0)) if s["vol"] > 0 else px
+        avg = round(avg, 2)
+        w["avg"] = avg
+        trig, why = False, ""
+        if w.get("pullback") and px >= op and px >= avg:
+            trig, why = True, "回踩不破开盘价+站上均价"
+        elif w.get("wave") and px >= w["max_high"] * 0.999:
+            trig, why = True, "二次上冲创日内新高"
+        if trig:
+            w["status"] = "触发"
+            w["trigger_px"] = px
+            w["why"] = why
+            w["trigger_at"] = now.strftime("%H:%M:%S")
+            changed = True
+    st["watch"] = watch
+    if changed:
+        with _STATE_LOCK:
+            _save_state_locked(st)
+
+
+def state_payload():
+    now = datetime.now()
+    today = now.strftime("%Y-%m-%d")
+    with _STATE_LOCK:
+        st = _load_state_locked()
+    if st.get("date") != today:
+        # 新的一天：清空昨日观察，但保留结构
+        st = {"date": None, "mode": None, "cands": [], "picks": [], "watch": {}}
+        globals()["_STATE"] = st
+    else:
+        try:
+            _update_watch(st, now)
+        except Exception:
+            pass
+    cands = st.get("cands") or []
+    picks = st.get("picks") or []
+    pos = st.get("position") or calc_position(st.get("switch_on"), picks)
+    sw = st.get("switch_on")
+    return {
+        "date": st.get("date") or today,
+        "server_time": now.strftime("%H:%M:%S"),
+        "time": st.get("time"),
+        "mode": st.get("mode"),
+        "query": hwencai_stmt(),
+        "base_date": st.get("base_date"),
+        "pool_base": st.get("base_date"),
+        "pool_n": st.get("pool_n") or 0,
+        "switch_on": sw,
+        "zt_premium": st.get("zt_premium"),
+        "position": pos,
+        "passed_n": len(cands),
+        "cands": cands,
+        "picks": picks,
+        "watch": st.get("watch") or {},
+        "stats": {},
+        "non_auction": not (now.hour == 9 and 24 <= now.minute <= 36),
+    }
+
+
+def score_text(text):
+    codes = extract_codes(text)
+    if not codes:
+        return {"ok": False, "error": "没解析到 6 位代码（需 60/68/00/30 开头）"}
+    try:
+        score_codes(codes)
+    except Exception as e:
+        return {"ok": False, "error": "%s: %s" % (type(e).__name__, str(e)[:200])}
+    return {"ok": True, "codes": codes, "state": state_payload()}

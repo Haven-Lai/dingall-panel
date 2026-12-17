@@ -1,0 +1,208 @@
+<!doctype html>
+<html lang="zh-CN"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>竞价四层工作台</title>
+<style>
+*{box-sizing:border-box}
+body{margin:0;background:#f3f5f8;color:#18202b;font:14px/1.6 "Microsoft YaHei","PingFang SC",sans-serif}
+.wrap{max-width:1180px;margin:0 auto;padding:18px 16px 40px}
+header{display:flex;flex-wrap:wrap;gap:10px;align-items:flex-end;justify-content:space-between;margin-bottom:12px}
+h1{font-size:20px;margin:0}
+.sub{color:#5a6676;font-size:12px;margin-top:3px}
+.badge{display:inline-block;font-size:12px;padding:3px 9px;border-radius:999px;margin-left:6px;border:1px solid transparent;white-space:nowrap}
+.badge.hot{background:#fdecec;color:#b3261e;border-color:#f5c2be;font-weight:600}
+.badge.blue{background:#eaf2fd;color:#1c5fb8;border-color:#c3d8f6}
+.badge.amber{background:#fff5e0;color:#8a5a00;border-color:#f1d79a}
+.badge.gray{background:#eef0f3;color:#5a6676;border-color:#d9dee5}
+.badge.neutral{background:#fff;color:#5a6676;border-color:#d9dee5}
+.badge.obs{background:#eef6ff;color:#1c5fb8;border-color:#c3d8f6}
+#banner{display:none;background:#fff7e0;border:1px solid #f1d79a;color:#7a5200;border-radius:10px;padding:9px 12px;margin-bottom:12px;font-size:13px}
+.layer{background:#fff;border:1px solid #e2e7ee;border-radius:12px;margin-bottom:14px;overflow:hidden}
+.lh{display:flex;align-items:center;gap:9px;padding:11px 15px;border-bottom:1px solid #eef1f6;background:#fbfcfe;flex-wrap:wrap}
+.lh .no{font-weight:700;font-size:12px;color:#fff;background:#1f3a5f;border-radius:6px;padding:2px 7px;letter-spacing:.3px}
+.lh h2{font-size:15px;margin:0}
+.lh .hint{color:#7a8696;font-size:12px;margin-left:auto}
+.body{padding:14px 15px}
+pre.q{background:#f6f8fb;border:1px dashed #cbd4e1;border-radius:8px;padding:10px 12px;margin:0 0 10px;white-space:pre-wrap;word-break:break-all;font:13px/1.7 Consolas,"Microsoft YaHei",monospace;color:#243447}
+.btn{border:1px solid #1f3a5f;background:#1f3a5f;color:#fff;border-radius:8px;padding:7px 16px;font-size:13px;cursor:pointer}
+.btn:hover{background:#2b4d7c}
+.btn.ghost{background:#fff;color:#1f3a5f}
+.btn.ghost:hover{background:#eef3fa}
+.kv{display:flex;flex-wrap:wrap;gap:6px 18px;color:#5a6676;font-size:12px;margin:8px 0}
+.kv b{color:#18202b}
+.chips{display:flex;flex-wrap:wrap;gap:6px;margin-top:6px}
+.chip{border:1px solid #dbe2ec;background:#fbfcfe;border-radius:7px;padding:2px 9px;font-size:13px}
+.chip-hot{border-color:#e8a29c;background:#fdf0ef;color:#b3261e;font-weight:600}
+.paste{display:flex;gap:10px;align-items:stretch;margin-bottom:12px}
+textarea#codes{flex:1;min-height:74px;border:1px solid #c9d3e0;border-radius:9px;padding:9px 11px;font:13px/1.6 Consolas,"Microsoft YaHei",monospace;resize:vertical;outline:none}
+textarea#codes:focus{border-color:#1f3a5f;box-shadow:0 0 0 2px #dbe7f7}
+.paste-act{display:flex;flex-direction:column;gap:6px;justify-content:center;min-width:96px}
+#scoremsg{font-size:12px;color:#5a6676;line-height:1.4}
+.tblwrap{overflow-x:auto}
+table{border-collapse:collapse;width:100%;font-size:13px}
+th,td{border-bottom:1px solid #eef1f6;padding:7px 7px;text-align:left;white-space:nowrap}
+th{color:#6b7788;font-weight:500;font-size:12px;background:#fafbfd}
+td.score{font-weight:700;font-size:15px;color:#5a6676}
+tr.pick td{background:#fff6f5}
+tr.pick td.score{color:#c0392b}
+small{color:#98a3b3;font-size:11px}
+.mono{font-family:Consolas,monospace}
+.muted{color:#98a3b3;font-size:13px}
+.cards{display:grid;grid-template-columns:repeat(auto-fit,minmax(250px,1fr));gap:10px}
+.wcard{border:1px solid #e2e7ee;border-radius:10px;padding:10px 12px;background:#fbfcfe}
+.wcard .top{display:flex;justify-content:space-between;align-items:center;gap:6px}
+.wcard .nm{font-weight:600}
+.wcard .meta{color:#6b7788;font-size:12px;margin-top:4px;line-height:1.7}
+.rule{margin:8px 0 0;padding-left:18px;color:#4c5866;font-size:13px;line-height:1.85}
+.foot{color:#8a96a6;font-size:12px;margin-top:10px}
+</style></head>
+<body><div class="wrap">
+<header>
+  <div><h1>集合竞价 · 四层工作台</h1><div class="sub" id="hd-sub"></div></div>
+  <div id="sw"></div>
+</header>
+<div id="banner"></div>
+
+<section class="layer">
+  <div class="lh"><span class="no">Layer 1</span><h2>硬筛 · 问财语句</h2><span class="hint" id="l1-hint"></span></div>
+  <div class="body">
+    <pre class="q" id="query"></pre>
+    <button class="btn ghost" onclick="copyQuery()">复制语句</button>
+    <div class="kv" id="l1-kv"></div>
+    <div class="chips" id="l1-chips"></div>
+  </div>
+</section>
+
+<section class="layer">
+  <div class="lh"><span class="no">Layer 2</span><h2>六维打分</h2><span class="hint">竞价换手25 · 占比20 · 开盘涨幅15 · 昨日形态20 · 题材联动15 · 身位5 ｜ ≥70 分进候选 Top3</span></div>
+  <div class="body">
+    <div class="paste">
+      <textarea id="codes" placeholder="把问财筛出来的股票粘贴到这里：可贴代码列，也可直接贴整张表（自动提取 60/68/00/30 开头的6位代码）&#10;例：300608 002467 002045 000586 600719"></textarea>
+      <div class="paste-act"><button class="btn" onclick="doScore()">打分</button><span id="scoremsg"></span></div>
+    </div>
+    <div class="tblwrap" id="l2-body"></div>
+  </div>
+</section>
+
+<section class="layer">
+  <div class="lh"><span class="no">Layer 3</span><h2>盘口确认（9:30–9:33）</h2><span class="hint">回踩不破开盘价 / 二次上冲创新高 才触发；跌破开盘价×0.985 放弃；0 层也照常监控观察票</span></div>
+  <div class="body" id="l3-body"></div>
+</section>
+
+<section class="layer">
+  <div class="lh"><span class="no">Layer 4</span><h2>执行与风控</h2><span class="hint">今日仓位按顶部「层数」执行 · 单票≤3层 · 止损−3% · 10:00未触板走弱先走一半</span></div>
+  <div class="body" id="l4-body"></div>
+</section>
+<div class="foot">数据：腾讯行情快照 / 东财涨停池 · <span id="modefoot">云端 dingall-panel · <a href="/" style="color:#1c5fb8">返回大V看板</a></span> · 每 3 秒自动刷新</div>
+</div>
+<script>window.__INITIAL__ = null;</script>
+<script>
+let S = window.__INITIAL__ || {cands: [], picks: [], tracked: [], watch: {}, position: null, query: ''};
+const $ = id => document.getElementById(id);
+const esc = s => String(s == null ? '' : s).replace(/[&<>"]/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]));
+const DIM = [['竞价换手',25],['占比',20],['开盘涨幅',15],['昨日形态',20],['题材联动',15],['身位',5]];
+const STCLS = {'触发':'hot','放弃':'gray','封板':'amber','窗口结束':'gray','等待':'blue'};
+
+function render(S){
+  S = S || {};
+  const pos = S.position || {layers: 0, per_code: {}, text: '今日 0 层仓（等待打分）'};
+  const cs = S.cands || [];
+  const picks = S.picks || [];
+  const tracked = (S.tracked && S.tracked.length) ? S.tracked : picks;
+  const watch = S.watch || {};
+  $('hd-sub').textContent = (S.date || '-') + ' · 数据基准日 ' + (S.pool_base || S.base_date || '-') + ' · 池内 ' + (S.pool_n || 0) + ' 只 · 最近打分 ' + (S.time || '--:--:--') + ' · 服务器 ' + (S.server_time || '');
+  $('sw').innerHTML = '<span class="badge ' + (pos.layers > 0 ? 'hot' : 'gray') + '">' + esc(pos.text || ('今日 ' + pos.layers + ' 层仓')) + '</span>' +
+    (S.zt_premium == null ? '' : '<span class="badge neutral">昨日涨停溢价 ' + S.zt_premium + '%</span>');
+  $('banner').style.display = S.non_auction ? 'block' : 'none';
+  if (S.non_auction) $('banner').textContent = '当前不在 9:25–9:36 竞价时段：若尚未打分，快照里是盘中/盘后累计成交额，仅供预览；9:25 已打出的分数仍是当日有效结果。';
+
+  $('query').textContent = S.query || '';
+  $('l1-hint').textContent = cs.length ? '本次来源：问财清单 · ' + cs.length + ' 只' : '尚未接收清单';
+  $('l1-kv').innerHTML = '<span>数据基准日 <b>' + esc(S.pool_base || S.base_date || '-') + '</b></span><span>昨日涨停池 <b>' + (S.pool_n || 0) + '</b> 只</span><span>已打分 <b>' + cs.length + '</b> 只</span><span>候选（≥70）<b>' + picks.length + '</b> 只</span><span>今日仓位 <b>' + pos.layers + ' 层</b></span>';
+  $('l1-chips').innerHTML = cs.length ? cs.map(x => '<span class="chip' + (x.pick ? ' chip-hot' : '') + '">' + esc(x.code) + ' ' + esc(x.name) + '</span>').join('')
+    : '<span class="muted">还没有清单。把问财筛出来的代码贴到 Layer 2 的输入框里点「打分」。</span>';
+
+  if (!cs.length) {
+    $('l2-body').innerHTML = '<div class="muted">暂无打分结果。粘贴代码后点「打分」；无论今日几层仓（包括 0 层空仓），Layer 2 都会全量打分。</div>';
+  } else {
+    const head = '<tr><th>代码</th><th>名称</th><th>总分</th>' + DIM.map(d => '<th>' + d[0] + '<small>/' + d[1] + '</small></th>').join('') +
+      '<th>竞价换手</th><th>占昨全天</th><th>竞价额(万)</th><th>开盘涨幅</th><th>行业</th><th>形态</th><th></th></tr>';
+    const rows = cs.map(x => {
+      const d = x.dims || {};
+      return '<tr class="' + (x.pick ? 'pick' : '') + '"><td class="mono">' + esc(x.code) + '</td><td>' + esc(x.name) + '</td><td class="score">' + x.score + '</td>' +
+        DIM.map(m => '<td>' + (d[m[0]] == null ? '-' : d[m[0]]) + '</td>').join('') +
+        '<td>' + x.r_turn + '%</td><td>' + x.ratio + '%</td><td>' + Math.round(x.amt) + '</td><td>' + x.open_pct + '%</td><td>' + esc(x.hybk) + '</td><td>' +
+        (x.lbc ? x.lbc + '板' : (x.y_zb ? '昨炸' : '近3日板')) + '</td><td>' + (x.pick ? '<span class="badge hot">候选</span>' : '') + '</td></tr>';
+    }).join('');
+    $('l2-body').innerHTML = '<table>' + head + rows + '</table>';
+  }
+
+  // Layer 3
+  if (!tracked.length) {
+    $('l3-body').innerHTML = '<div class="muted">本轮暂无跟踪标的（今日 0 层仓）。Layer 2 已全量打分，出现 ≥70 分候选或打分前 3 名会自动进入这里跟踪。</div>';
+  } else {
+    $('l3-body').innerHTML = '<div class="cards">' + tracked.map(x => {
+      const w = watch[x.code] || {status: '等待'};
+      const cls = STCLS[w.status] || 'blue';
+      const tag = x.pick ? '' : '<span class="badge obs">观察·0层</span>';
+      let extra = '';
+      if (w.status === '触发') extra = (x.pick ? '触发 ' : '观察触发（不建仓） ') + (w.trigger_at || '') + ' @' + w.trigger_px + '（' + esc(w.why || '') + '）';
+      else if (w.status === '放弃') extra = '跌破开盘价×0.985，本票作废';
+      else if (w.status === '封板') extra = '已封涨停，不追';
+      else if (w.status === '窗口结束') extra = '9:33 窗口结束仍未触发，放弃';
+      else extra = x.pick ? '9:30 起每 2 秒监控：回踩不破开盘价+站上均价 或 二次上冲创新高' : '未达70分仅观察（今日不给仓位），9:30 起同样跟踪盘口';
+      return '<div class="wcard"><div class="top"><span class="nm">' + esc(x.name) + ' <span class="mono muted">' + esc(x.code) + '</span> ' + tag + '</span><span class="badge ' + cls + '">' + esc(w.status || '等待') + '</span></div>' +
+        '<div class="meta">开盘 <b>' + x.open + '</b> · 涨停 <b>' + x.limit_up + '</b> · 放弃线 <b>' + (x.open * 0.985).toFixed(2) + '</b><br>' + extra + '</div></div>';
+    }).join('') + '</div>';
+  }
+
+  // Layer 4
+  const per = pos.per_code || {};
+  let h4 = '';
+  if (tracked.length) {
+    h4 += '<div class="tblwrap"><table><tr><th>代码</th><th>名称</th><th>总分</th><th>今日仓位</th><th>开盘</th><th>放弃线</th><th>挂单参考</th><th>止损</th><th>状态</th></tr>' +
+      tracked.map(x => {
+        const w = watch[x.code] || {};
+        const trig = (w.status === '触发' && w.trigger_px) ? w.trigger_px : null;
+        const layers = Number(per[x.code] || 0);
+        const stat = w.status === '触发' ? (layers > 0 ? '<span class="badge hot">已触发·按层数挂单</span>' : '<span class="badge obs">观察触发·不建仓</span>') : esc(w.status || '等待');
+        return '<tr class="' + (w.status === '触发' && layers > 0 ? 'pick' : '') + '"><td class="mono">' + esc(x.code) + '</td><td>' + esc(x.name) + '</td><td>' + x.score + '</td><td>' + layers + ' 层' + (x.pick ? '' : '（观察）') +
+          '</td><td>' + x.open + '</td><td>' + (x.open * 0.985).toFixed(2) + '</td><td>' + (trig ? (trig * 1.003).toFixed(2) + ' 附近' : '触发时现价×1.003') + '</td><td>' + (trig ? (trig * 0.97).toFixed(2) : '−3%') + '</td><td>' + stat + '</td></tr>';
+      }).join('') + '</table></div>';
+  } else {
+    h4 += '<div class="muted">今日 0 层仓（空仓观察）。仍照常接收问财清单完成 Layer 2 打分；出现候选/前3名会自动给到执行表。</div>';
+  }
+  h4 += '<ul class="rule"><li>今日仓位直接看顶部层数：10 层制，情绪达标 Top1/2/3 = 3/2/1 层；情绪走弱仅最高分试仓 1 层；无 ≥70 分候选为 0 层。</li><li>0 层（空仓）不等于停止选股：Layer 2 全量打分、Layer 3 盘口监控、Layer 4 计划照常执行，只是仓位为 0。</li><li>只做 Layer 2 分数 ≥70 的候选（最多 Top3），同题材最多 2 只，不因“条件都满足”而加仓。</li><li>不追 9:30 首笔，等回踩不破开盘价或二次上冲信号；跌破开盘价×0.985 立即放弃。</li><li>止损 −3%，或跌破分时均线 10 分钟不收回；10:00 前未触板且走弱先走一半；连板身位 ≥3 的票仓位减半。</li></ul>';
+  $('l4-body').innerHTML = h4;
+}
+
+async function poll(){
+  try {
+    const r = await fetch('/api/auction/state', {cache: 'no-store'});
+    if (r.ok) { S = await r.json(); render(S); }
+  } catch (e) { /* 离线快照模式：保持内嵌状态 */ }
+}
+
+async function doScore(){
+  const t = $('codes').value.trim();
+  if (!t) { $('scoremsg').textContent = '先粘贴代码'; return; }
+  $('scoremsg').textContent = '打分中…';
+  try {
+    const r = await fetch('/api/auction/score', {method: 'POST', headers: {'Content-Type': 'application/json'}, body: JSON.stringify({text: t})});
+    const j = await r.json();
+    if (j.ok) { S = j.state; render(S); $('scoremsg').textContent = '完成：' + (S.cands || []).length + ' 只 · 候选 ' + (S.picks || []).length + ' 只'; }
+    else { $('scoremsg').textContent = '失败：' + (j.error || '未知'); }
+  } catch (e) {
+    $('scoremsg').textContent = '打分服务未连接：离线文件只能预览。请刷新页面，或确认云端服务已唤醒';
+  }
+}
+
+function copyQuery(){
+  const q = $('query').textContent;
+  if (navigator.clipboard) navigator.clipboard.writeText(q).then(() => { $('scoremsg').textContent = 'Layer 1 语句已复制'; });
+  else { const r = document.createRange(); r.selectNodeContents($('query')); const sel = window.getSelection(); sel.removeAllRanges(); sel.addRange(r); document.execCommand('copy'); }
+}
+
+render(S);
+setInterval(poll, 3000);
+</script>
+</body></html>

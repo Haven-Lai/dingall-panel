@@ -35,6 +35,7 @@ sys.path.insert(0, BASE_DIR)
 
 import dingall_core
 import sentiment_core
+import auction_core
 from sentiment_core import STATE, LOCK, build_kline
 
 MIME = {
@@ -122,6 +123,24 @@ class Handler(BaseHTTPRequestHandler):
         except Exception:
             return self._send(404, "not found: %s" % name, "text/plain; charset=utf-8")
 
+    def do_POST(self):
+        u = urlparse(self.path)
+        path = u.path.rstrip("/") or "/"
+        if path not in ("/api/auction/score", "/api/auction_score"):
+            return self._send(404, json.dumps({"ok": False, "error": "not found"}, ensure_ascii=False))
+        try:
+            n = int(self.headers.get("Content-Length") or 0)
+            raw = self.rfile.read(n).decode("utf-8", "ignore") if n > 0 else "{}"
+            try:
+                payload = json.loads(raw) if raw.strip() else {}
+            except Exception:
+                payload = {"text": raw}
+            text = payload.get("text") if isinstance(payload, dict) else ""
+            res = auction_core.score_text(text or "")
+        except Exception as e:
+            res = {"ok": False, "error": "%s: %s" % (type(e).__name__, str(e)[:200])}
+        return self._send(200, json.dumps(res, ensure_ascii=False))
+
     def do_GET(self):
         u = urlparse(self.path)
         path = u.path.rstrip("/") or "/"
@@ -134,6 +153,16 @@ class Handler(BaseHTTPRequestHandler):
 
         if path in ("/lianban", "/lianban.html"):
             return self._serve_file("lianban.html")
+
+        if path in ("/auction", "/auction.html"):
+            return self._serve_file("auction.html")
+
+        if path in ("/api/auction/state", "/api/auction_state"):
+            try:
+                data = auction_core.state_payload()
+            except Exception as e:
+                data = {"error": str(e)[:200], "cands": [], "picks": []}
+            return self._send(200, json.dumps(data, ensure_ascii=False))
 
         if path == "/echarts.min.js":
             return self._serve_file("echarts.min.js")

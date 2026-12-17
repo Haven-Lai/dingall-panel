@@ -88,8 +88,8 @@
          border-radius:8px;cursor:pointer;font-size:13px;transition:.15s;text-decoration:none;}
   .topnav .tab:hover{color:var(--text);}
   .topnav .tab.active{background:#1f2329;color:#fff;border-color:#1f2329;}
-  #view-sentiment,#view-lianban{position:fixed;left:0;right:0;top:54px;bottom:0;}
-  #view-sentiment iframe,#view-lianban iframe{width:100%;height:100%;border:0;display:block;background:#f5f7fa;}
+  #view-sentiment,#view-lianban,#view-auction{position:fixed;left:0;right:0;top:54px;bottom:0;}
+  #view-sentiment iframe,#view-lianban iframe,#view-auction iframe{width:100%;height:100%;border:0;display:block;background:#f5f7fa;}
   #view-lianban iframe{background:#152030;}
 </style>
 </head>
@@ -100,6 +100,7 @@
     <button class="tab active" data-view="feed">大V发言</button>
     <button class="tab" data-view="sentiment">情绪看板</button>
     <button class="tab" data-view="lianban">连板复盘</button>
+    <button class="tab" data-view="auction">竞价四层</button>
     <a class="tab" id="newWin" href="/sentiment" target="_blank" rel="noopener">↗ 新窗口</a>
   </div>
 </div>
@@ -135,6 +136,9 @@
 </section>
 <section id="view-lianban" style="display:none">
   <iframe src="/lianban" title="连板复盘" allow="fullscreen"></iframe>
+</section>
+<section id="view-auction" style="display:none">
+  <iframe src="/auction" title="集合竞价四层工作台" allow="fullscreen"></iframe>
 </section>
 
 <script>
@@ -596,7 +600,7 @@ $("pauseBtn").onclick = ()=>{
 };
 $("search").addEventListener("input", renderPosts);
 
-const VIEWS = ['feed','sentiment','lianban'];
+const VIEWS = ['feed','sentiment','lianban','auction'];
 document.querySelectorAll('button.tab').forEach(b=>{
   b.onclick = ()=>{
     const v = b.dataset.view;
