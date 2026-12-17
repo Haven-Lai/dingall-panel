@@ -272,11 +272,16 @@ def score_of(it, s, bk_active, bk_max_lbc):
     return round(d1 + d2 + d3 + d4 + d5 + d6, 1), dims
 
 
-def calc_position(switch_on, picks):
+def calc_position(switch_on, picks, scored=None):
     per = {}
     if not picks or switch_on is None:
-        return {"layers": 0, "per_code": per, "unit": "10层制",
-                "text": "今日 0 层仓（尚未打分或无 ≥%d 分候选）" % CFG["min_score"]}
+        if scored:
+            txt = "今日 0 层仓（已打分 %d 只，无 ≥%d 分候选 → 空仓观察）" % (scored, CFG["min_score"])
+        elif scored == 0:
+            txt = "今日 0 层仓（尚未打分）"
+        else:
+            txt = "今日 0 层仓（尚未打分或暂无 ≥%d 分候选）" % CFG["min_score"]
+        return {"layers": 0, "per_code": per, "unit": "10层制", "text": txt}
     if switch_on is False:
         per[picks[0]["code"]] = int(CFG["weak_layers"])
         total = int(CFG["weak_layers"])
@@ -389,6 +394,35 @@ def _market_archive():
     return {}
 
 
+def _layer0_conclusion(enabled, prem_ok, amt_ok):
+    """把 Layer0 判定固化成一句结论（9:25 后不再变）"""
+    if enabled is False:
+        return "正常层数（3/2/1 层）· Layer0 条件已关闭"
+    if prem_ok is False:
+        return "今日仅最高分 1 层试仓 · ① 昨日涨停股竞价均涨幅不达标（情绪走弱）"
+    if prem_ok is True and amt_ok is False:
+        return "今日仅最高分 1 层试仓 · ② 全市场竞价额低于昨日同期"
+    if prem_ok is True and amt_ok is None:
+        return "正常层数（3/2/1 层）· ① 情绪达标；② 无昨日同期归档，按 ① 放行"
+    if prem_ok is True and amt_ok is True:
+        return "正常层数（3/2/1 层）· ①② 均达标"
+    return "待 9:25 判定"
+
+
+def _layer0_from_ctx(prem, prem_n, mk_now, mk_prev, mk_prev_date, mk_ratio, enabled=True):
+    prem_ok = prem is not None and prem > 0
+    amt_ok = None if mk_ratio is None else (mk_ratio >= float(CFG.get("market_ratio_min", 1.0)))
+    switch_on = bool(prem_ok and (True if amt_ok is None else amt_ok)) if enabled else True
+    return {
+        "zt_premium": prem, "zt_n": prem_n, "prem_ok": prem_ok,
+        "min_premium": 0.0, "market_amt": mk_now, "prev_amt": mk_prev,
+        "prev_date": mk_prev_date, "ratio": mk_ratio,
+        "ratio_min": float(CFG.get("market_ratio_min", 1.0)),
+        "amt_ok": amt_ok, "ok": switch_on, "enabled": enabled,
+        "conclusion": _layer0_conclusion(enabled, prem_ok, amt_ok),
+    }
+
+
 def market_auction_wan():
     """全市场集合竞价成交额(万): 腾讯指数快照 沪(sh000001)+深(sz399001) 成交额之和。仅 9:25-9:30 是竞价额。"""
     sn = tx_snapshot([("000001", 1), ("399001", 0)])
@@ -407,7 +441,7 @@ def layer0_market(today=None):
     hms = now.strftime("%H:%M:%S")
     arc = _market_archive()
     today_wan = arc.get(today)
-    if "09:24:30" <= hms <= "09:35:00" and not today_wan:
+    if "09:25:00" <= hms <= "09:30:00" and not today_wan:
         try:
             v = market_auction_wan()
             if v:
@@ -621,15 +655,9 @@ def score_codes(codes):
         for x in picks:
             x["pick"] = True
         mk_now, mk_prev, mk_prev_date, mk_ratio = layer0_market(today)
-        prem_ok = ctx["prem"] is not None and ctx["prem"] > 0
-        amt_ok = None if mk_ratio is None else (mk_ratio >= float(CFG.get("market_ratio_min", 1.0)))
-        switch_on = bool(prem_ok and (True if amt_ok is None else amt_ok))
-        layer0 = {"zt_premium": ctx["prem"], "zt_n": ctx.get("zt_n"), "prem_ok": prem_ok,
-                  "min_premium": 0.0, "market_amt": mk_now, "prev_amt": mk_prev,
-                  "prev_date": mk_prev_date, "ratio": mk_ratio,
-                  "ratio_min": float(CFG.get("market_ratio_min", 1.0)),
-                  "amt_ok": amt_ok, "ok": switch_on, "enabled": True}
-        pos = calc_position(switch_on, picks)
+        layer0 = _layer0_from_ctx(ctx["prem"], ctx.get("zt_n"), mk_now, mk_prev, mk_prev_date, mk_ratio)
+        switch_on = layer0["ok"]
+        pos = calc_position(switch_on, picks, len(passed))
         tracked = picks if picks else passed[:int(CFG["top_n"])]   # 0层也照常跟踪打分前3(观察)
         watch = {}
         for x in tracked:
@@ -746,6 +774,47 @@ def _attach_live(cands):
             c["live_pct"] = round((x["price"] / x["prevclose"] - 1) * 100, 2)
 
 
+_L0_TRY = {"ts": 0.0}
+
+
+def _ensure_layer0(st, today):
+    """Layer0 判定固化：9:25 后结论固定；状态被重启清掉也能用 ① 日线开盘口径重算并写回。"""
+    try:
+        layer0_market(today)   # 9:25–9:30 窗口内顺手归档全市场竞价额
+    except Exception:
+        pass
+    if st.get("layer0"):
+        l0 = st["layer0"]
+        if not l0.get("conclusion"):
+            l0["conclusion"] = _layer0_conclusion(l0.get("enabled", True), l0.get("prem_ok"), l0.get("amt_ok"))
+            try:
+                with _STATE_LOCK:
+                    _save_state_locked(st)
+            except Exception:
+                pass
+        return
+    if time.time() - _L0_TRY["ts"] < 30:
+        return
+    _L0_TRY["ts"] = time.time()
+    try:
+        ctx = _build_context([])
+    except Exception:
+        return
+    mk_now, mk_prev, mk_prev_date, mk_ratio = layer0_market(today)
+    layer0 = _layer0_from_ctx(ctx.get("prem"), ctx.get("zt_n"), mk_now, mk_prev, mk_prev_date, mk_ratio)
+    st["date"] = today
+    st["layer0"] = layer0
+    st["zt_premium"] = ctx.get("prem")
+    st["switch_on"] = layer0["ok"]
+    st["base_date"] = ctx.get("base")
+    st["pool_n"] = ctx.get("pool_zt_n") or 0
+    try:
+        with _STATE_LOCK:
+            _save_state_locked(st)
+    except Exception:
+        pass
+
+
 def state_payload():
     now = datetime.now()
     today = now.strftime("%Y-%m-%d")
@@ -760,13 +829,14 @@ def state_payload():
             _update_watch(st, now)
         except Exception:
             pass
+    _ensure_layer0(st, today)
     cands = st.get("cands") or []
     picks = st.get("picks") or []
     try:
         _attach_live(cands)
     except Exception:
         pass
-    pos = st.get("position") or calc_position(st.get("switch_on"), picks)
+    pos = calc_position(st.get("switch_on"), picks, len(cands))
     sw = st.get("switch_on")
     return {
         "date": st.get("date") or today,

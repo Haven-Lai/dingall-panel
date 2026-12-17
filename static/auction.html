@@ -132,10 +132,8 @@ function render(S){
   $('hd-sub').textContent = (S.date || '-') + ' · 数据基准日 ' + (S.pool_base || S.base_date || '-') + ' · 池内 ' + (S.pool_n || 0) + ' 只 · 最近打分 ' + (S.time || '--:--:--') + ' · 服务器 ' + (S.server_time || '');
   $('sw').innerHTML = '<span class="badge ' + (pos.layers > 0 ? 'hot' : 'gray') + '">' + esc(pos.text || ('今日 ' + pos.layers + ' 层仓')) + '</span>' +
     (S.zt_premium == null ? '' : '<span class="badge neutral">昨日涨停溢价 ' + S.zt_premium + '%</span>');
-  $('banner').style.display = S.non_auction ? 'block' : 'none';
-  if (S.non_auction) $('banner').textContent = '当前不在 9:25–9:36 竞价时段：若尚未打分，快照里是盘中/盘后累计成交额，仅供预览；9:25 已打出的分数仍是当日有效结果。';
 
-  // Layer 0 环境判定
+  // Layer 0 环境判定：9:25 后结论固定，任何时段/服务重启后都照样显示
   const L0 = S.layer0 || {};
   const l0prem = L0.zt_premium != null ? L0.zt_premium : S.zt_premium;
   const l0n = L0.zt_n != null ? L0.zt_n : null;
@@ -147,24 +145,25 @@ function render(S){
   const premCls = l0prem == null ? 'na' : (L0.prem_ok ? 'pass' : 'fail');
   const ratioMin = (L0.ratio_min != null ? L0.ratio_min : 1.0);
   const card = (k, v, vcls, sub) => '<div class="mcard"><div class="k">' + k + '</div><div class="v ' + vcls + '">' + v + '</div><div class="s">' + sub + '</div></div>';
-  if (!S.layer0 && S.zt_premium == null) {
-    $('l0-cards').innerHTML = '<div class="muted">尚未判定：9:25 完成打分后写入 Layer 0 数据（昨日涨停股今日竞价均涨幅 / 全市场竞价额 vs 昨日同期）。</div>';
-    $('l0-hint').textContent = '等待 9:25 判定';
+  if (!S.layer0) {
+    $('l0-cards').innerHTML = '<div class="muted">Layer 0 判定中…（首次算出的结论会固定下来，盘后、换电脑打开都一样）</div>';
+    $('l0-hint').textContent = '';
   } else {
     const premSub = (l0n != null ? '样本 ' + l0n + ' 只 · ' : '') + '阈值 >' + (L0.min_premium != null ? L0.min_premium : 0) + '% · ' + (l0prem == null ? '无数据' : (L0.prem_ok ? '达标（接力情绪仍在）' : '不达标（情绪走弱）'));
-    const amtSub = (L0.amt_ok == null ? '非 9:25 时段 / 未归档，暂不判定' : (L0.amt_ok ? '较昨日同期放量' : '较昨日同期缩量'));
-    const prevSub = L0.prev_date ? ('归档 ' + L0.prev_date + ' 的 9:25 全市场竞价额') : '昨日同期无归档（首日运行，明日起可比）';
+    const amtSub = (L0.amt_ok == null ? '无昨日同期归档，不卡该条' : (L0.amt_ok ? '较昨日同期放量' : '较昨日同期缩量'));
+    const prevSub = L0.prev_date ? ('归档 ' + L0.prev_date + ' 的 9:25 全市场竞价额') : '昨日同期无归档（次日 9:25 自动留档）';
     const ratioTxt = ratio == null ? '—' : ratio.toFixed(2) + '×';
     const ratioCls = ratio == null ? 'na' : (L0.amt_ok ? 'pass' : 'fail');
-    const ratioSub = '阈值 ≥' + ratioMin.toFixed(2) + '× · ' + (ratio == null ? '待归档' : (L0.amt_ok ? '达标' : '不达标'));
+    const ratioSub = '阈值 ≥' + ratioMin.toFixed(2) + '× · ' + (ratio == null ? '无同期数据，不卡' : (L0.amt_ok ? '达标' : '不达标'));
     $('l0-cards').innerHTML = card('① 昨日涨停股 · 今日竞价均涨幅', premTxt, premCls, premSub)
       + card('② 全市场今日竞价额', yi(amtWan), amtWan == null ? 'na' : '', '9:25 沪+深集合竞价成交额')
       + card('昨日同期竞价额', yi(prevWan), prevWan == null ? 'na' : '', prevSub)
       + card('今日 ÷ 昨日同期', ratioTxt, ratioCls, ratioSub + ' · ' + amtSub);
-    const hintTxt = L0.enabled === false ? '条件已关闭 → 正常层数（3/2/1 层）' :
-      (L0.ok ? ((L0.amt_ok == null && L0.prem_ok) ? '① 达标、② 待归档 → 暂按正常层数' : '两条同时满足 → 正常层数（3/2/1 层）')
-             : (L0.ok === false ? (L0.prem_ok === false ? '① 情绪不达标 → 今日仅最高分 1 层试仓' : '② 竞价额不足昨日同期 → 今日仅最高分 1 层试仓') : '待判定'));
-    $('l0-hint').textContent = '结论：' + hintTxt;
+    const concl = L0.conclusion || (L0.enabled === false ? '正常层数（3/2/1 层）· Layer0 条件已关闭' :
+      (L0.prem_ok === false ? '今日仅最高分 1 层试仓 · ① 昨日涨停股竞价均涨幅不达标（情绪走弱）' :
+        (L0.amt_ok === false ? '今日仅最高分 1 层试仓 · ② 全市场竞价额低于昨日同期' :
+          (L0.prem_ok === true ? (L0.amt_ok === null ? '正常层数（3/2/1 层）· ① 情绪达标；② 无昨日同期归档，按 ① 放行' : '正常层数（3/2/1 层）· ①② 均达标') : '待 9:25 判定'))));
+    $('l0-hint').textContent = '结论：' + concl;
   }
 
   $('query').textContent = S.query || '';
