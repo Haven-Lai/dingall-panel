@@ -777,6 +777,306 @@ def _attach_live(cands):
 _L0_TRY = {"ts": 0.0}
 
 
+# ------------------------------------------------------------ Layer gemini-4-neon 大盘环境（红绿灯）
+_ENV_DEF = {
+    "green": {"label": "绿灯（强情绪）", "action": "开火：5~8成仓",
+              "detail": "可分 2 只票买，大胆做；单票 ≤4成", "max_layers": "5~8成"},
+    "yellow": {"label": "黄灯（分歧/震荡）", "action": "试错：2~3成仓",
+               "detail": "只买选出来的最强 1 只，绝不摊大饼；单票 ≤4成", "max_layers": "2~3成"},
+    "red": {"label": "红灯（退潮/冰点）", "action": "停手：0成仓（空仓）",
+            "detail": "关掉软件，保住本金就是赢", "max_layers": "0成"},
+}
+
+
+_EM_LIST_FAIL = {"ts": 0.0}
+
+
+def _quote_ttl():
+    """9:24–9:30 竞价窗口 12s 刷新，其余时段开盘价已固定缓存 300s"""
+    now = datetime.now()
+    return 12 if (now.hour == 9 and 24 <= now.minute <= 30) else 300
+
+
+_TX_CODES = None
+
+
+def _all_codes():
+    """全市场沪深 A 股代码表（tools/a_share_codes.json, 5224 只含科创板）"""
+    global _TX_CODES
+    if _TX_CODES is not None:
+        return _TX_CODES
+    try:
+        with open(os.path.join(BASE_DIR, "tools", "a_share_codes.json"), "r", encoding="utf-8") as f:
+            _TX_CODES = [str(c) for c in json.load(f)]
+    except Exception:
+        _TX_CODES = []
+    return _TX_CODES
+
+
+def _tx_all_quotes():
+    """腾讯 qt.gtimg.cn 批量行情（首选）: 全市场 5224 只分 12 批并发，取 今开(f[5])/昨收(f[4])。"""
+    def _load():
+        codes = _all_codes()
+        if not codes:
+            return []
+        chunks = [codes[i:i + 450] for i in range(0, len(codes), 450)]
+
+        def fetch(chunk):
+            try:
+                raw = http_get("https://qt.gtimg.cn/q=" + ",".join(chunk), "https://gu.qq.com/",
+                               "gbk", timeout=8, retries=1)
+            except Exception:
+                return []
+            out = []
+            for line in raw.split(";"):
+                if '="' not in line:
+                    continue
+                try:
+                    body = line.split('="', 1)[1].rstrip('"\r\n ')
+                    f = body.split("~")
+                    if len(f) < 6:
+                        continue
+                    code = f[2].strip()
+                    if not code.startswith(("60", "68", "00", "30")):
+                        continue
+                    o = float(f[5]) if f[5] not in ("", "-") else 0.0
+                    pc = float(f[4]) if f[4] not in ("", "-") else 0.0
+                    if o <= 0 or pc <= 0:
+                        continue
+                    out.append({"f12": code, "f14": f[1].strip(), "f17": o, "f18": pc})
+                except Exception:
+                    continue
+            return out
+        out = []
+        with ThreadPoolExecutor(max_workers=5) as ex:
+            for part in ex.map(fetch, chunks):
+                out.extend(part)
+        return out
+    return _cached(("tx_all_quotes",), _quote_ttl(), _load)
+
+
+def _em_quotes():
+    """东财全市场列表(首选): 56页并发, 120s 缓存。字段 f12代码 f14名称 f17今开 f18昨收"""
+    def _load():
+        base = ("https://push2.eastmoney.com/api/qt/clist/get?pn=%d&pz=100&po=1&np=1&fltt=2&invt=2"
+                "&fid=f3&fs=m:0+t:6,m:0+t:80,m:1+t:2,m:1+t:23&fields=f12,f14,f17,f18")
+        first = json.loads(http_get(base % 1, timeout=5, retries=0))
+        data = first.get("data") or {}
+        out = list(data.get("diff") or [])
+        total = int(data.get("total") or 0)
+        pages = (total + 99) // 100
+        if pages > 1:
+            def fetch(p):
+                try:
+                    d = json.loads(http_get(base % p, timeout=5, retries=1))
+                    return (d.get("data") or {}).get("diff") or []
+                except Exception:
+                    return []
+            with ThreadPoolExecutor(max_workers=6) as ex:
+                for chunk in ex.map(fetch, range(2, pages + 1)):
+                    out.extend(chunk)
+        return out
+    return _cached(("em_all_quotes",), _quote_ttl(), _load)
+
+
+def _sina_quotes():
+    """新浪全市场列表(备用): 同口径 今开/昨收, 120s 缓存"""
+    def _load():
+        cnt_raw = http_get("https://vip.stock.finance.sina.com.cn/quotes_service/api/json_v2.php/"
+                           "Market_Center.getHQNodeStockCount?node=hs_a",
+                           "https://finance.sina.com.cn/", timeout=6, retries=1).strip().strip('"')
+        try:
+            total = int(cnt_raw)
+        except Exception:
+            total = 5600
+        pages = max(1, (total + 99) // 100)
+        base = ("https://vip.stock.finance.sina.com.cn/quotes_service/api/json_v2.php/"
+                "Market_Center.getHQNodeData?page=%d&num=100&sort=symbol&asc=1&node=hs_a&symbol=&_s_r_a=page")
+
+        def fetch(p):
+            for _ in range(2):
+                try:
+                    raw = http_get(base % p, "https://finance.sina.com.cn/", "gbk", timeout=7, retries=0)
+                    d = json.loads(raw) or []
+                    out = []
+                    for x in d:
+                        sym = str(x.get("symbol") or "")
+                        if not sym.startswith(("sh", "sz")):
+                            continue
+                        out.append({"f12": str(x.get("code") or sym[2:]), "f14": x.get("name") or "",
+                                    "f17": x.get("open"), "f18": x.get("settlement")})
+                    return out
+                except Exception:
+                    time.sleep(0.2)
+            return []
+        out = []
+        with ThreadPoolExecutor(max_workers=8) as ex:
+            for chunk in ex.map(fetch, range(1, pages + 1)):
+                out.extend(chunk)
+        return out
+    return _cached(("sina_all_quotes",), _quote_ttl(), _load)
+
+
+def _em_all_quotes():
+    """全市场快照：腾讯批量行情优先（~2s），不足时东财列表/新浪列表兜底。"""
+    try:
+        rows = _tx_all_quotes()
+        if len(rows) > 3000:
+            return rows
+    except Exception:
+        pass
+    if time.time() - _EM_LIST_FAIL["ts"] >= 120:
+        try:
+            rows = _em_quotes()
+            if rows and len(rows) > 3000:
+                return rows
+        except Exception:
+            _EM_LIST_FAIL["ts"] = time.time()
+    return _sina_quotes()
+
+
+def _limit_pct(code, name):
+    if code.startswith(("30", "68")):
+        return 20.0
+    if "ST" in (name or "").upper():
+        return 5.0
+    return 10.0
+
+
+def _env_calc():
+    """9:25 三个数据 -> 红绿灯定性。全用「今开 vs 昨收」，盘后/重启/换机重算结果不变。"""
+    now = datetime.now()
+    today8 = now.strftime("%Y%m%d")
+    dates = trade_dates(12) or []
+    prev_dates = [d for d in dates if d.replace("-", "") < today8]
+    base = (prev_dates[-1] if prev_dates else (dates[-1] if dates else now.strftime("%Y-%m-%d")))
+    if now.strftime("%H:%M:%S") < "09:25:00":
+        return {"as_of": now.strftime("%Y-%m-%d %H:%M:%S"), "base_date": base,
+                "light": "wait", "label": "等待 9:25 竞价数据", "action": "—",
+                "detail": "9:25 集合竞价结束后按 红盘率 / 高标核按钮 / 全市场竞价跌停数 判定红绿灯",
+                "green_hits": [], "red_hits": [], "green_n": 0, "red_n": 0}
+    base8 = base.replace("-", "")
+
+    # ① 昨日涨停股竞价红盘率 + ② 最高连板高标竞价（核按钮判定）
+    zt_map = _pool_record_map(em_pool(base8, "zt"))
+    pairs = [(c, x.get("m", 1 if c.startswith(("6", "9")) else 0)) for c, x in zt_map.items()]
+    snaps = tx_snapshot(pairs) if pairs else {}
+    zt_valid, zt_red = 0, 0
+    max_lbc = 0
+    for c, x in zt_map.items():
+        try:
+            max_lbc = max(max_lbc, int(x.get("lbc") or 1))
+        except Exception:
+            max_lbc = max(max_lbc, 1)
+    leaders = []
+    for c, x in zt_map.items():
+        s = snaps.get(c)
+        if not s or s.get("open", 0) <= 0 or not s.get("prevclose"):
+            continue
+        zt_valid += 1
+        opct = (s["open"] / s["prevclose"] - 1) * 100
+        if opct > 0:
+            zt_red += 1
+        try:
+            lbc = int(x.get("lbc") or 1)
+        except Exception:
+            lbc = 1
+        if lbc == max_lbc and lbc >= 2:
+            leaders.append({"code": c, "name": (x.get("n") or s.get("name") or c).strip(),
+                            "lbc": lbc, "open_pct": round(opct, 2)})
+    red_rate = round(zt_red / zt_valid * 100, 1) if zt_valid else None
+
+    if max_lbc < 2 or not leaders:
+        leader_state = "无连板高标"
+        leader_ok = True
+        veto = False
+        leader_detail = "昨日最高 %d 板，无连板高标可核" % max_lbc
+    else:
+        worst = min(leaders, key=lambda z: z["open_pct"])
+        worst_pct = worst["open_pct"]
+        # 跌停开盘或 -7% 以下开 = 核按钮（一票否决）
+        if worst_pct <= -7.0:
+            leader_state = "核按钮"
+        elif worst_pct <= 0:
+            leader_state = "分歧低开"
+        else:
+            leader_state = "高开/一字"
+        leader_ok = leader_state == "高开/一字"
+        veto = leader_state == "核按钮"
+        w = worst
+        leader_detail = "最高 %d 板 %s %s 开盘 %s%.2f%%（%d 只高标，最弱一只）" % (
+            max_lbc, w["code"], w["name"], "+" if w["open_pct"] > 0 else "", w["open_pct"], len(leaders))
+
+    # ③ 全市场竞价跌停数 / 红盘家数（今开 vs 昨收；跌停开盘按板块涨跌幅限制判断）
+    rows = _em_all_quotes()
+    mkt_valid, mkt_red, mkt_dt = 0, 0, 0
+    for x in rows:
+        code = str(x.get("f12") or "")
+        name = str(x.get("f14") or "")
+        try:
+            o = float(x.get("f17"))
+            pc = float(x.get("f18"))
+        except Exception:
+            continue
+        if not code or o <= 0 or pc <= 0:
+            continue
+        mkt_valid += 1
+        if o > pc:
+            mkt_red += 1
+        if name[:1] in ("N", "C"):
+            continue
+        lim = _limit_pct(code, name)
+        limit_down = round(pc * (1 - lim / 100.0), 2)
+        if o <= limit_down + 0.005:
+            mkt_dt += 1
+
+    # 绿灯/红灯各 3 条，满足 2 条即可定性；高标核按钮一票否决直接红灯
+    g = [
+        red_rate is not None and red_rate > 70.0,
+        leader_ok and not veto,
+        mkt_valid > 0 and mkt_dt <= 2 and mkt_red > 3000,
+    ]
+    r = [
+        red_rate is not None and red_rate < 40.0,
+        veto,
+        mkt_valid > 0 and mkt_dt > 5 and mkt_red < 1500,
+    ]
+    if zt_valid == 0 and mkt_valid == 0:
+        light = "wait"
+    elif veto:
+        light = "red"
+    elif sum(r) >= 2:
+        light = "red"
+    elif sum(g) >= 2:
+        light = "green"
+    else:
+        light = "yellow"
+    info = _ENV_DEF.get(light, {"label": "等待 9:25 竞价数据", "action": "—", "detail": "", "max_layers": "—"})
+    return {
+        "as_of": now.strftime("%Y-%m-%d %H:%M:%S"), "base_date": base,
+        "light": light, "label": info["label"], "action": info["action"],
+        "detail": info["detail"], "max_layers": info["max_layers"],
+        "red_rate": red_rate, "zt_red": zt_red, "zt_valid": zt_valid,
+        "leader_max_lbc": max_lbc, "leader_state": leader_state,
+        "leader_detail": leader_detail, "leaders": leaders, "veto": veto,
+        "mkt_red": mkt_red, "mkt_dt": mkt_dt, "mkt_valid": mkt_valid,
+        "green_hits": g, "red_hits": r, "green_n": sum(1 for v in g if v),
+        "red_n": sum(1 for v in r if v),
+        "thresholds": {
+            "zt_red_rate": {"green": ">70%", "yellow": "40%~70%", "red": "<40%"},
+            "mkt": {"green": "跌停≤2 且 红盘>3000", "red": "跌停>5 且 红盘<1500",
+                    "yellow": "红盘 1500-3000"},
+            "leader_veto": "-7%以下开 / 跌停开 → 一票否决红灯",
+        },
+    }
+
+
+def market_env():
+    now = datetime.now()
+    ttl = 12 if (now.hour == 9 and 24 <= now.minute <= 30) else 300
+    return _cached(("market_env",), ttl, _env_calc)
+
+
 def _ensure_layer0(st, today):
     """Layer0 判定固化：9:25 后结论固定；状态被重启清掉也能用 ① 日线开盘口径重算并写回。"""
     try:
@@ -837,8 +1137,13 @@ def state_payload():
     except Exception:
         pass
     pos = calc_position(st.get("switch_on"), picks, len(cands))
+    try:
+        env = market_env()
+    except Exception:
+        env = None
     sw = st.get("switch_on")
     return {
+        "market_env": env,
         "date": st.get("date") or today,
         "server_time": now.strftime("%H:%M:%S"),
         "time": st.get("time"),

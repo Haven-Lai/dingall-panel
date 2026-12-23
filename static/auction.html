@@ -67,6 +67,37 @@ small{color:#98a3b3;font-size:11px}
 td.live{font-weight:600}
 td.live-up{color:#b3261e}
 td.live-dn{color:#137a3d}
+.badge.green{background:#e8f7ee;color:#15803d;border-color:#bbe8c9}
+.env-main{display:flex;flex-wrap:wrap;gap:12px;align-items:stretch;margin-bottom:10px}
+.lightbox{flex:0 0 228px;border-radius:12px;padding:12px 15px;color:#fff;background:#64748b}
+.lightbox.green{background:#15803d}.lightbox.yellow{background:#b45309}.lightbox.red{background:#b91c1c}.lightbox.wait{background:#64748b}
+.lightbox .lt{font-size:12px;opacity:.9;letter-spacing:.5px}
+.lightbox .lv{font-size:22px;font-weight:800;line-height:1.35;margin:2px 0 3px}
+.lightbox .lp{font-size:15px;font-weight:700}
+.lightbox .ld{font-size:12px;opacity:.92;margin-top:4px;line-height:1.55}
+.env-metrics{flex:1;min-width:280px;display:grid;grid-template-columns:repeat(auto-fit,minmax(205px,1fr));gap:10px}
+.ecard{border:1px solid #e2e7ee;border-radius:10px;padding:10px 12px;background:#fbfcfe}
+.ecard.hitg{border-color:#86efac;background:#f0fdf4}
+.ecard.hitr{border-color:#fca5a5;background:#fef2f2}
+.ecard.hity{border-color:#fcd34d;background:#fffbeb}
+.ecard .k{color:#6b7788;font-size:12px}
+.ecard .v{font-size:20px;font-weight:700;margin-top:2px;color:#18202b;line-height:1.35}
+.ecard .v.g{color:#15803d}.ecard .v.y{color:#b45309}.ecard .v.r{color:#b91c1c}
+.ecard .s{font-size:12px;color:#5a6676;margin-top:3px;line-height:1.55}
+.hits{display:flex;flex-wrap:wrap;gap:6px 8px;margin:8px 0 4px;font-size:12px;align-items:center}
+.hit{border:1px solid #dbe2ec;background:#fbfcfe;border-radius:999px;padding:2px 10px;color:#5a6676}
+.hit.on-g{border-color:#86efac;background:#f0fdf4;color:#15803d;font-weight:600}
+.hit.on-r{border-color:#fca5a5;background:#fef2f2;color:#b91c1c;font-weight:600}
+.vetoline{border-radius:8px;padding:7px 11px;font-size:12.5px;margin:5px 0 8px;background:#f6f8fb;border:1px solid #e3e9f1;color:#4c5866;line-height:1.6}
+.vetoline.on{background:#fef2f2;border-color:#fca5a5;color:#b91c1c;font-weight:700}
+table.env-tbl{margin-top:4px}
+.env-tbl th,.env-tbl td{white-space:normal;vertical-align:top;font-size:12.5px;line-height:1.65;padding:8px 9px}
+.env-tbl .st-col{width:128px;font-weight:700}
+.env-tbl tr.cur-g td{background:#f0fdf4}
+.env-tbl tr.cur-y td{background:#fffbeb}
+.env-tbl tr.cur-r td{background:#fef2f2}
+.env-rules{margin:10px 0 0;padding:9px 12px;border:1px solid #e3e9f1;border-radius:8px;background:#f8fafc;font-size:12.5px;color:#4c5866;line-height:1.85}
+.env-rules b{color:#18202b}
 </style></head>
 <body><div class="wrap">
 <header>
@@ -74,6 +105,11 @@ td.live-dn{color:#137a3d}
   <div id="sw"></div>
 </header>
 <div id="banner"></div>
+
+<section class="layer" id="env-layer">
+  <div class="lh"><span class="no">Layer gemini-4-neon</span><h2>大盘环境 · 红绿灯</h2><span class="hint" id="env-hint"></span></div>
+  <div class="body" id="env-body"></div>
+</section>
 
 <section class="layer">
   <div class="lh"><span class="no">Layer 0</span><h2>环境判定 · 今日几层仓</h2><span class="hint" id="l0-hint"></span></div>
@@ -109,7 +145,7 @@ td.live-dn{color:#137a3d}
 </section>
 
 <section class="layer">
-  <div class="lh"><span class="no">Layer 4</span><h2>执行与风控</h2><span class="hint">今日仓位按顶部「层数」执行 · 单票≤3层 · 止损−3% · 10:00未触板走弱先走一半</span></div>
+  <div class="lh"><span class="no">Layer 4</span><h2>执行与风控</h2><span class="hint">总仓位按「Layer gemini-4-neon」红绿灯（绿5~8成 / 黄2~3成 / 红0成）· 单票≤4成 · 止损−3% · 10:00未触板走弱先走一半</span></div>
   <div class="body" id="l4-body"></div>
 </section>
 <div class="foot">数据：腾讯行情快照 / 东财涨停池 · <span id="modefoot">云端 dingall-panel · <a href="/" style="color:#1c5fb8">返回大V看板</a></span> · 每 3 秒自动刷新</div>
@@ -122,17 +158,73 @@ const esc = s => String(s == null ? '' : s).replace(/[&<>"]/g, c => ({'&':'&amp;
 const DIM = [['竞价换手',25],['占比',20],['开盘涨幅',15],['昨日形态',20],['题材联动',15],['身位',5]];
 const STCLS = {'触发':'hot','放弃':'gray','封板':'amber','窗口结束':'gray','等待':'blue'};
 
+function renderEnv(E){
+  const b = $('env-body'), h = $('env-hint');
+  if (!E || !E.light) {
+    h.textContent = '';
+    b.innerHTML = '<div class="muted">等待 9:25 竞价数据…（昨日涨停池 + 全市场今开/昨收 → 红盘率 / 高标核按钮 / 竞价跌停数）</div>';
+    return;
+  }
+  const L = E.light;
+  const boxCls = L === 'green' ? 'green' : (L === 'red' ? 'red' : (L === 'yellow' ? 'yellow' : 'wait'));
+  const g = E.green_hits || [], r = E.red_hits || [];
+  const gn = E.green_n != null ? E.green_n : 0, rn = E.red_n != null ? E.red_n : 0;
+  h.textContent = '基准日 ' + (E.base_date || '-') + ' · 快照 ' + (E.as_of || '-') + ' · 三项满足2条定性';
+  const rr = E.red_rate;
+  const rrCls = g[0] ? 'g' : (r[0] ? 'r' : 'y');
+  const rrCard = g[0] ? 'hitg' : (r[0] ? 'hitr' : 'hity');
+  const rrVal = rr == null ? '—' : Number(rr).toFixed(1) + '%';
+  const rrSub = '昨日涨停股红盘 ' + (E.zt_red != null ? E.zt_red : '-') + '/' + (E.zt_valid != null ? E.zt_valid : '-') + ' 只 · 绿>70% / 黄40~70% / 红<40%';
+  const lCls = r[1] ? 'r' : (g[1] ? 'g' : 'y');
+  const lCard = r[1] ? 'hitr' : (g[1] ? 'hitg' : 'hity');
+  const mCls = g[2] ? 'g' : (r[2] ? 'r' : 'y');
+  const mCard = g[2] ? 'hitg' : (r[2] ? 'hitr' : 'hity');
+  const mVal = '跌停 ' + (E.mkt_dt != null ? E.mkt_dt : '-') + ' 家';
+  const mSub = '全市场红盘 ' + (E.mkt_red != null ? E.mkt_red : '-') + ' 家（有效 ' + (E.mkt_valid || 0) + ' 只）· 绿：跌停≤2 且 红盘>3000；红：跌停>5 且 红盘<1500';
+  const ck = v => v ? '✓' : '✗';
+  const cur = {green: 'g', yellow: 'y', red: 'r'}[L];
+  const row = k => L === k ? ' class="cur-' + cur + '"' : '';
+  b.innerHTML =
+    '<div class="env-main">' +
+      '<div class="lightbox ' + boxCls + '"><div class="lt">策略开关 · 大盘环境</div><div class="lv">' + esc(E.label || '') + '</div>' +
+        '<div class="lp">' + esc(E.action || '') + '</div><div class="ld">' + esc(E.detail || '') + '</div></div>' +
+      '<div class="env-metrics">' +
+        '<div class="ecard ' + rrCard + '"><div class="k">① 昨日涨停股竞价红盘率</div><div class="v ' + rrCls + '">' + rrVal + '</div><div class="s">' + rrSub + '</div></div>' +
+        '<div class="ecard ' + lCard + '"><div class="k">② 连板高标核按钮情况</div><div class="v ' + lCls + '">' + esc(E.leader_state || '—') + '</div><div class="s">' + esc(E.leader_detail || '') + '</div></div>' +
+        '<div class="ecard ' + mCard + '"><div class="k">③ 全市场竞价跌停数 / 红盘家数</div><div class="v ' + mCls + '">' + mVal + '</div><div class="s">' + mSub + '</div></div>' +
+      '</div>' +
+    '</div>' +
+    '<div class="hits">' +
+      '<span class="hit ' + (gn >= 2 ? 'on-g' : '') + '">绿灯条件 ' + gn + '/3：红盘率' + ck(g[0]) + ' · 高标无核按钮' + ck(g[1]) + ' · 市场' + ck(g[2]) + '</span>' +
+      '<span class="hit ' + ((rn >= 2 || E.veto) ? 'on-r' : '') + '">红灯条件 ' + rn + '/3：红盘率' + ck(r[0]) + ' · 核按钮' + ck(r[1]) + ' · 市场' + ck(r[2]) + '</span>' +
+    '</div>' +
+    '<div class="vetoline ' + (E.veto ? 'on' : '') + '">' + (E.veto
+      ? '⛔ 一票否决已触发：昨日最高连板龙头被核按钮（跌停开 / −7% 以下开）→ 直接按红灯，今天绝不接力'
+      : '一票否决权：昨日最高连板龙头若跌停开 / −7% 以下开 → 直接红灯（当前未触发）') + '</div>' +
+    '<table class="env-tbl"><tr><th>情绪灯</th><th>9:25 盘面特征（满足 2 条即可定性）</th><th>策略开关 &amp; 仓位</th></tr>' +
+      '<tr' + row('green') + '><td class="st-col">绿灯（强情绪）</td><td>• 昨日涨停股 70% 以上红盘<br>• 连板高标高开或一字，无核按钮<br>• 全市场竞价跌停 ≤2 家，红盘 &gt;3000 家</td><td><b>开火：5~8 成仓</b><br>可分 2 只票买，大胆做（单票 ≤4 成）</td></tr>' +
+      '<tr' + row('yellow') + '><td class="st-col">黄灯（分歧/震荡）</td><td>• 昨日涨停股 40%~70% 红盘（有红有绿）<br>• 高标有分歧低开，但没直接闷杀跌停<br>• 红盘 1500–3000 家</td><td><b>试错：2~3 成仓</b><br>只买选出来的最强 1 只，绝不摊大饼（单票 ≤4 成）</td></tr>' +
+      '<tr' + row('red') + '><td class="st-col">红灯（退潮/冰点）</td><td>• 昨日涨停股 &lt;40% 红盘（大面积低开）<br>• 连板高标出现核按钮（直接跌停或 −7% 以下开）<br>• 全市场竞价跌停 &gt;5 家，红盘 &lt;1500 家</td><td><b>停手：0 成仓（空仓）</b><br>关掉软件，保住本金就是赢</td></tr>' +
+    '</table>' +
+    '<div class="env-rules"><b>两条保命铁律：</b><br>① <b>一票否决权</b>：不管大盘指数涨多少，只要昨天最高连板龙头直接被核按钮（跌停开盘），直接按红灯处理，当天绝不接力。<br>② <b>仓位上限</b>：哪怕是绿灯，单只票仓位也别超过 4 成。竞价策略本就是高赔率博弈，永远别一把梭哈。</div>';
+}
+
 function render(S){
   S = S || {};
+  const env = S.market_env || null;
   const pos = S.position || {layers: 0, per_code: {}, text: '今日 0 层仓（等待打分）'};
   const cs = S.cands || [];
   const picks = S.picks || [];
   const tracked = (S.tracked && S.tracked.length) ? S.tracked : picks;
   const watch = S.watch || {};
   $('hd-sub').textContent = (S.date || '-') + ' · 数据基准日 ' + (S.pool_base || S.base_date || '-') + ' · 池内 ' + (S.pool_n || 0) + ' 只 · 最近打分 ' + (S.time || '--:--:--') + ' · 服务器 ' + (S.server_time || '');
-  $('sw').innerHTML = '<span class="badge ' + (pos.layers > 0 ? 'hot' : 'gray') + '">' + esc(pos.text || ('今日 ' + pos.layers + ' 层仓')) + '</span>' +
+  $('sw').innerHTML = (env && env.light && env.light !== 'wait'
+      ? '<span class="badge ' + (env.light === 'green' ? 'green' : (env.light === 'red' ? 'hot' : 'amber')) + '">大盘' +
+        esc(String(env.label || '').split('（')[0]) + ' · ' + esc(env.action || '') + '</span>' : '') +
+    '<span class="badge ' + (pos.layers > 0 ? 'hot' : 'gray') + '">' + esc(pos.text || ('今日 ' + pos.layers + ' 层仓')) + '</span>' +
     (S.zt_premium == null ? '' : '<span class="badge neutral">昨日涨停溢价 ' + S.zt_premium + '%</span>');
 
+  renderEnv(env);
   // Layer 0 环境判定：9:25 后结论固定，任何时段/服务重启后都照样显示
   const L0 = S.layer0 || {};
   const l0prem = L0.zt_premium != null ? L0.zt_premium : S.zt_premium;
@@ -227,7 +319,7 @@ function render(S){
   } else {
     h4 += '<div class="muted">今日 0 层仓（空仓观察）。仍照常接收问财清单完成 Layer 2 打分；出现候选/前3名会自动给到执行表。</div>';
   }
-  h4 += '<ul class="rule"><li>今日仓位直接看顶部层数：10 层制，情绪达标 Top1/2/3 = 3/2/1 层；情绪走弱仅最高分试仓 1 层；无 ≥70 分候选为 0 层。</li><li>0 层（空仓）不等于停止选股：Layer 2 全量打分、Layer 3 盘口监控、Layer 4 计划照常执行，只是仓位为 0。</li><li>只做 Layer 2 分数 ≥70 的候选（最多 Top3），同题材最多 2 只，不因“条件都满足”而加仓。</li><li>不追 9:30 首笔，等回踩不破开盘价或二次上冲信号；跌破开盘价×0.985 立即放弃。</li><li>止损 −3%，或跌破分时均线 10 分钟不收回；10:00 前未触板且走弱先走一半；连板身位 ≥3 的票仓位减半。</li></ul>';
+  h4 += '<ul class="rule"><li>总仓位按顶部「Layer gemini-4-neon」红绿灯照表控仓：绿灯 5~8 成（可分 2 只）/ 黄灯 2~3 成（只买最强 1 只）/ 红灯 0 成空仓；哪怕绿灯单只票也不超过 4 成。</li><li>一票否决：昨日最高连板龙头被核按钮（跌停开或 −7% 以下开）→ 直接按红灯，当天绝不接力；下方 Layer 0 的层数作为情绪参考并行看。</li><li>0 层 / 空仓不等于停止选股：Layer 2 全量打分、Layer 3 盘口监控、Layer 4 计划照常执行，只是仓位为 0。</li><li>只做 Layer 2 分数 ≥70 的候选（最多 Top3），同题材最多 2 只，不因“条件都满足”而加仓。</li><li>不追 9:30 首笔，等回踩不破开盘价或二次上冲信号；跌破开盘价×0.985 立即放弃。</li><li>止损 −3%，或跌破分时均线 10 分钟不收回；10:00 前未触板且走弱先走一半；连板身位 ≥3 的票仓位减半。</li></ul>';
   $('l4-body').innerHTML = h4;
 }
 
