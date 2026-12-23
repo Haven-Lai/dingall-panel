@@ -1,0 +1,806 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">
+    <title>竞价分析系统</title>
+    <meta http-equiv="Content-Security-Policy" content="
+default-src 'self' data: 'unsafe-inline' 'unsafe-eval' https://push2dycalc.eastmoney.com;
+script-src 'self' 'unsafe-inline' 'unsafe-eval';
+style-src 'self' 'unsafe-inline' https://cdnjs.cloudflare.com;
+font-src 'self' data: https://cdnjs.cloudflare.com;
+img-src 'self' data: *;
+connect-src 'self' https://push2dycalc.eastmoney.com;
+">
+    <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/4.7.0/css/font-awesome.min.css">
+    <style>
+        * {
+            margin: 0;
+            padding: 0;
+            box-sizing: border-box;
+        }
+        html, body {
+            height: 100%;
+            overflow: hidden;
+        }
+        /* 外层容器 左右横向布局 */
+        .container-main {
+            height: 100%;
+            display: flex;
+            flex-direction: row;
+        }
+        /* 左右面板各占50% */
+        .panel-left, .panel-right {
+            width: 50%;
+            height: 100%;
+            overflow: auto;
+        }
+        .panel-left {
+            border-right: 2px solid #444;
+        }
+
+        /* ========== 左侧页面样式（原1.html） ========== */
+        .page-left{
+            font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", "Microsoft YaHei", Arial, sans-serif;
+            background: linear-gradient(135deg, #0f1219 0%, #0a0c12 100%);
+            color: #eef2ff;
+            padding: 20px;
+            line-height: 1.5;
+            min-height:100%;
+        }
+        .wrap-left {
+            max-width: 1300px;
+            margin: 0 auto;
+        }
+        .hero-section {
+            text-align: center;
+            margin-bottom: 20px;
+            margin-top: 10px;
+        }
+        .dominant-title {
+            font-size: 40px;
+            font-weight: 800;
+            letter-spacing: 3px;
+            background: linear-gradient(135deg, #ff4d4d, #cc0000);
+            background-clip: text;
+            -webkit-background-clip: text;
+            color: transparent;
+            display: inline-block;
+        }
+        @supports not (background-clip: text) {
+            .dominant-title { color: #ff3a3a; text-shadow: 0 0 5px rgba(255,0,0,0.3); }
+        }
+        .title-sub {
+            font-size: 14px;
+            color: #ffa2a2;
+            background: rgba(0,0,0,0.4);
+            display: inline-block;
+            padding: 5px 16px;
+            border-radius: 40px;
+            backdrop-filter: blur(4px);
+            margin-top: 12px;
+            letter-spacing: 1px;
+        }
+        .alert-rule {
+            background: linear-gradient(90deg, rgba(255,60,60,0.1), rgba(200,40,40,0.05));
+            border-left: 4px solid #ff4d4d;
+            padding: 12px 20px;
+            border-radius: 16px;
+            margin: 20px 0 25px 0;
+            display: flex;
+            align-items: center;
+            justify-content: space-between;
+            flex-wrap: wrap;
+            backdrop-filter: blur(8px);
+            gap: 12px;
+        }
+        .rule-text {
+            font-size: 14px;
+            font-weight: 500;
+            color: #ffbcbc;
+        }
+        .rule-text strong {
+            color: #ff7b7b;
+        }
+        .right-group {
+            display: flex;
+            align-items: center;
+            gap: 20px;
+            flex-wrap: wrap;
+        }
+        .btn-group {
+            display: flex;
+            gap: 15px;
+        }
+        .tdx-export-btn {
+            background: rgba(255, 70, 70, 0.2);
+            border: 1px solid #ff5c5c;
+            padding: 8px 20px;
+            border-radius: 40px;
+            color: #fff0f0;
+            font-weight: bold;
+            font-size: 14px;
+            cursor: pointer;
+            transition: all 0.2s;
+            backdrop-filter: blur(4px);
+            display: flex;
+            align-items: center;
+            gap: 8px;
+        }
+        .tdx-export-btn:hover {
+            background: #ff3a3a;
+            color: white;
+            border-color: white;
+            transform: translateY(-1px);
+            box-shadow: 0 5px 12px rgba(255,60,60,0.3);
+        }
+        .reset-lock-btn {
+            background: rgba(100, 130, 255, 0.2);
+            border: 1px solid #5a7aff;
+        }
+        .reset-lock-btn:hover {
+            background: #3a6eff;
+        }
+        .live-time {
+            background: rgba(0, 0, 0, 0.45);
+            backdrop-filter: blur(8px);
+            border-radius: 32px;
+            padding: 6px 16px;
+            text-align: center;
+            border: 1px solid rgba(255, 100, 100, 0.3);
+            font-family: monospace;
+            white-space: nowrap;
+        }
+        .live-time .time-digital {
+            font-size: 20px;
+            font-weight: 700;
+            color: #ffbb99;
+            letter-spacing: 1px;
+        }
+        .live-time .date-info {
+            font-size: 11px;
+            color: #ffccaa;
+            margin-top: 2px;
+        }
+        .top3-container {
+            display: flex;
+            flex-wrap: wrap;
+            gap: 25px;
+            justify-content: center;
+            margin: 30px 0 40px;
+        }
+        .stock-card {
+            background: rgba(18, 22, 35, 0.85);
+            backdrop-filter: blur(12px);
+            border-radius: 32px;
+            padding: 20px 18px;
+            width: 280px;
+            border: 1px solid rgba(255, 80, 80, 0.35);
+            transition: transform 0.2s, box-shadow 0.2s;
+            box-shadow: 0 20px 35px -12px rgba(0,0,0,0.5);
+            position: relative;
+            overflow: hidden;
+            cursor: pointer;
+        }
+        .stock-card:hover {
+            transform: translateY(-5px);
+            border-color: #ff7373;
+            box-shadow: 0 25px 40px -12px rgba(255,50,50,0.3);
+        }
+        .card-rank {
+            font-size: 48px;
+            font-weight: 800;
+            background: linear-gradient(135deg, #ff4d4d, #ff9999);
+            background-clip: text;
+            -webkit-background-clip: text;
+            color: transparent;
+            position: absolute;
+            top: 10px;
+            right: 20px;
+            opacity: 0.4;
+            font-style: italic;
+        }
+        .stock-name {
+            font-size: 24px;
+            font-weight: 700;
+            color: #fff;
+            letter-spacing: 1px;
+        }
+        .stock-code {
+            font-size: 14px;
+            color: #bbbbff;
+            margin-top: 4px;
+            font-family: monospace;
+        }
+        .prob-section {
+            margin: 20px 0 15px;
+            background: rgba(0,0,0,0.3);
+            border-radius: 28px;
+            padding: 10px 12px;
+            text-align: center;
+        }
+        .prob-value {
+            font-size: 40px;
+            font-weight: 800;
+            color: #ff7777;
+            line-height: 1;
+        }
+        .prob-label {
+            font-size: 12px;
+            color: #ffb7b7;
+            margin-left: 5px;
+        }
+        .bid-change {
+            font-size: 24px;
+            font-weight: 600;
+            margin: 12px 0 6px;
+        }
+        .bid-change.up { color: #ff8a6f; }
+        .confidence {
+            font-size: 13px;
+            background: rgba(255,100,100,0.2);
+            display: inline-block;
+            padding: 4px 12px;
+            border-radius: 30px;
+        }
+        .info-row {
+            display: flex;
+            justify-content: space-between;
+            margin-top: 12px;
+            font-size: 13px;
+            color: #bfbfef;
+            border-top: 1px dashed rgba(255,80,80,0.2);
+            padding-top: 12px;
+        }
+        .empty-state {
+            background: rgba(0,0,0,0.5);
+            padding: 40px;
+            text-align: center;
+            border-radius: 32px;
+            color: #ffaaaa;
+        }
+        .footnote {
+            text-align: center;
+            font-size: 12px;
+            color: #7788aa;
+            margin-top: 40px;
+            padding-bottom: 20px;
+            border-top: 1px solid rgba(255,255,255,0.05);
+            padding-top: 20px;
+        }
+        .toast-msg {
+            position: fixed;
+            bottom: 30px;
+            left: 50%;
+            transform: translateX(-50%);
+            background: #ff3a3a;
+            color: white;
+            padding: 8px 22px;
+            border-radius: 40px;
+            font-size: 13px;
+            z-index: 10000;
+            box-shadow: 0 4px 12px rgba(0,0,0,0.3);
+            animation: fadeInOut 2.2s forwards;
+        }
+        @keyframes fadeInOut {
+            0% { opacity: 0; transform: translateX(-50%) translateY(10px);}
+            15% { opacity: 1; transform: translateX(-50%) translateY(0);}
+            85% { opacity: 1; transform: translateX(-50%) translateY(0);}
+            100% { opacity: 0; transform: translateX(-50%) translateY(-10px); visibility: hidden;}
+        }
+        .loading-placeholder {
+            text-align: center;
+            padding: 40px;
+        }
+        .spinner {
+            width: 40px;
+            height: 40px;
+            border: 3px solid rgba(255,80,80,0.2);
+            border-top: 3px solid #ff5e5e;
+            border-radius: 50%;
+            animation: spin 0.9s linear infinite;
+            margin: 0 auto 15px;
+        }
+        @keyframes spin { to { transform: rotate(360deg); } }
+
+        /* ========== 右侧页面样式（原2.html） ========== */
+        .page-right{
+            font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", "Microsoft YaHei", Arial, sans-serif;
+            background: linear-gradient(135deg, #0f1219 0%, #0a0c12 100%);
+            color: #eef2ff;
+            padding: 2px;
+            line-height: 1.5;
+            min-height:100%;
+        }
+        .wrap-right {
+            max-width: 1400px;
+            margin: 0 auto;
+        }
+        .stock-table-container {
+            background: rgba18, 22, 35, 0.85);
+            backdrop-filter: blur(1px);
+            border-radius: 1px;
+            padding: 10px;
+            border: 1px solid rgba(255, 80, 80, 0.35);
+            margin: 2px 0 4px;
+        }
+        .stock-table {
+            width: 100%;
+            border-collapse: collapse;
+            text-align: center;
+        }
+        .stock-table thead {
+            background: rgba(255, 60, 60, 0.15);
+            border-bottom: 2px solid #ff4d4d;
+        }
+        .stock-table th {
+            padding: 4px 2px;
+            font-weight: 600;
+            color: #ffbcbc;
+            font-size: 12px;
+        }
+        .stock-table td {
+            padding: 3px 2px;
+            border-bottom: 1px solid rgba(255, 80, 80, 0.1);
+            font-size: 12px;
+        }
+        .stock-table tbody tr:hover {
+            background: rgba(255, 60, 60, 0.05);
+        }
+        .rank-col {
+            font-weight: bold;
+            color: #ff3a3a;
+        }
+        .up { color: #ff8a6f; }
+        .down { color: #00c864; }
+        .real-green { color: #00c864 !important; }
+        .code-click {
+            cursor: pointer;
+            color: #ffd700 !important;
+            font-weight: bold;
+        }
+        .count-select {
+            background: rgba(0,0,0,0.5);
+            border: 1px solid #ff5c5c;
+            color: #fff;
+            padding: 2px 6px;
+            border-radius: 4px;
+            font-size: 12px;
+            outline: none;
+            cursor: pointer;
+        }
+        .count-select:focus {
+            box-shadow: 0 0 0 1px #ff5c5c;
+        }
+    </style>
+</head>
+<body>
+<div class="container-main">
+    <!-- 左侧面板：原1.html -->
+    <div class="panel-left">
+        <div class="page-left">
+            <div class="wrap-left">
+                <div class="hero-section">
+                    <h1 class="dominant-title">竞价分析系统</h1>
+                    <div class="title-sub">🔴 红色预警 · 顺势而为竞价 | 固定9:29:30前三出票</div>
+                </div>
+                <div class="alert-rule">
+                    <div class="rule-text">
+                        <i class="fa fa-trash"></i> <strong>剔除策略：</strong> ST股票 · 昨日涨停板 · 停牌股 · 竞价涨幅≥7%  |
+                        <i class="fa fa-sort-amount-desc"></i> 按<strong>涨停率倒序前三</strong>锁定9:30分快照（盘中/盘后不变）
+                    </div>
+                    <div class="right-group">
+                        <div class="btn-group">
+                            <button id="exportTop3Btn" class="tdx-export-btn"><i class="fa fa-download"></i> 导出前三至通达信</button>
+                            <button id="refreshLockedBtn" class="tdx-export-btn reset-lock-btn"><i class="fa fa-refresh"></i> 重新锁定(9:30数据)</button>
+                        </div>
+                        <div class="live-time" id="liveTimeDisplayTop">
+                            <div class="time-digital">--:--:--</div>
+                            <div class="date-info">----年--月--日 周-</div>
+                        </div>
+                    </div>
+                </div>
+                <div id="top3CardsArea" class="top3-container">
+                    <div class="loading-placeholder">
+                        <div class="spinner"></div>
+                        <div>正在获取竞价快照，锁定9:30最强信号...</div>
+                    </div>
+                </div>
+                <div class="footnote">
+                    <i class="fa fa-bullhorn"></i> 固定9:30前出票逻辑 | 涨停率基于AI多维模型 | 竞价涨幅<7%严格过滤 | 顺势而为必出票·涨停率倒序前三
+                </div>
+            </div>
+        </div>
+    </div>
+
+    <!-- 右侧面板：原2.html -->
+    <div class="panel-right">
+        <div class="page-right">
+            <div class="wrap-right">
+                <div class="alert-rule">
+                    <div class="rule-text">
+                        <i class="fa fa-trash"></i> <strong>剔除策略：</strong> ST股票 · 昨日涨停板 · 停牌股 · 竞价涨幅≥9.5%  |
+                        <i class="fa fa-sort-amount-desc"></i>锁定（仅缓存一次，9:30后不可重新选股）
+                    </div>
+                    <div class="right-group">
+                        <div class="btn-group">
+                            <button id="exportTop10Btn" class="tdx-export-btn"><i class="fa fa-download"></i> 导出至通达信</button>
+                            <button id="refreshLockedBtnBot" class="tdx-export-btn reset-lock-btn"><i class="fa fa-refresh"></i> 重新锁定(9:30前可用)</button>
+                            <button id="refreshRealTimeBtn" class="tdx-export-btn real-time-btn"><i class="fa fa-refresh"></i> 刷新实时涨幅</button>
+                            <button id="switchLinkBtn" class="tdx-export-btn switch-link-btn"><i class="fa fa-exchange"></i> 联动：通达信</button>
+                            <select id="showCountSelect" class="count-select">
+                                <option value="3">显示3只</option>
+                                <option value="5" selected>显示5只</option>
+                                <option value="10">显示10只</option>
+                                <option value="20">显示20只</option>
+                                <option value="50">显示50只</option>
+                                <option value="100">显示100只</option>
+                            </select>
+                        </div>
+                        <div class="live-time" id="liveTimeDisplayBot">
+                            <div class="time-digital">--:--:--</div>
+                        </div>
+                    </div>
+                </div>
+                <div id="top10TableArea" class="stock-table-container">
+                    <div class="loading-placeholder">
+                        <div class="spinner"></div>
+                        <div>正在初始化选股数据...</div>
+                    </div>
+                </div>
+                <div class="footnote">
+                    <i class="fa fa-bullhorn"></i> 无缓存自动执行1次选股并缓存 | 9:30后仅更新实时涨幅 | 实时涨幅＜竞价涨幅自动标绿 | 点击股票代码联动软件
+                </div>
+            </div>
+        </div>
+    </div>
+</div>
+
+<script>
+// ===================== 公共全局变量 =====================
+const STOCK_API = 'https://push2dycalc.eastmoney.com/api/qt/clist/get?fs=m:1+t:2,m:0+t:6,m:0+t:80&fltt=2&invt=2&fields=f2,f3,f4,f5,f10,f12,f14,f615,f630,f100,f102,f103&fid=f3&po=1&pn=1&pz=100&np=1&ut=c92c50e6b0fab2c17cd5e276e9a79c42';
+let cachedTop3 = [];
+let isDataLockedTop = false;
+let cachedTopList = [];
+let isDataCachedBot = false;
+let linkMode = 'tdx';
+let showCount = 5;
+
+// ========== 通用工具函数 ==========
+function getBidChange(stock) {
+    return stock.f615 !== undefined ? stock.f615 : (stock.f3 || 0);
+}
+function getYesterdayChange(stock) {
+    let current = stock.f4 || 0;
+    let prev = stock.f2 || 0;
+    if (prev === 0) return 0;
+    return ((current - prev) / prev) * 100;
+}
+function isBefore930() {
+    const now = new Date();
+    const beijingTime = new Date(now.getTime() + 8*60*60*1000 + now.getTimezoneOffset()*60*1000);
+    const hours = beijingTime.getHours();
+    const minutes = beijingTime.getMinutes();
+    return hours < 9 || (hours === 9 && minutes < 30);
+}
+function showToast(msg, type='info'){
+    document.querySelector('.toast-msg')?.remove();
+    let div = document.createElement('div');
+    div.className = 'toast-msg';
+    div.innerHTML = `<i class="fa fa-${type==='success'?'check-circle':'info-circle'}"></i> ${msg}`;
+    document.body.appendChild(div);
+    setTimeout(()=>div.remove(),2500);
+}
+function updateAllTime(){
+    const now = new Date();
+    const beijingTime = new Date(now.getTime() + 8*60*60*1000 + now.getTimezoneOffset()*60*1000);
+    const year = beijingTime.getFullYear();
+    const month = String(beijingTime.getMonth()+1).padStart(2,'0');
+    const day = String(beijingTime.getDate()).padStart(2,'0');
+    const hh = String(beijingTime.getHours()).padStart(2,'0');
+    const mm = String(beijingTime.getMinutes()).padStart(2,'0');
+    const ss = String(beijingTime.getSeconds()).padStart(2,'0');
+    const wk = ['周日','周一','周二','周三','周四','周五','周六'][beijingTime.getDay()];
+    const timestr = `${hh}:${mm}:${ss}`;
+    const datestr = `${year}年${month}月${day}日 ${wk}`;
+
+    const topTime = document.querySelector('#liveTimeDisplayTop .time-digital');
+    const topDate = document.querySelector('#liveTimeDisplayTop .date-info');
+    if(topTime) topTime.textContent = timestr;
+    if(topDate) topDate.textContent = datestr;
+
+    const botTime = document.querySelector('#liveTimeDisplayBot .time-digital');
+    if(botTime) botTime.textContent = timestr;
+
+    const lockBtnBot = document.getElementById('refreshLockedBtnBot');
+    if(lockBtnBot) lockBtnBot.disabled = !isBefore930();
+}
+
+// ===================== 左侧面板 前三卡片逻辑 =====================
+function computeAiProbabilityTop(stock) {
+    const bidChange = getBidChange(stock);
+    const realChange = stock.f3 || 0;
+    const warnType = stock.f630 || 0;
+    const amount = stock.f20 || 0;
+    const volumeRatio = stock.f10 || 1;
+    let bidVolumeEst = (stock.f5 || 0) * (Math.min(Math.max(bidChange / 6, 0.2), 1.5));
+    bidVolumeEst = Math.min(bidVolumeEst, 500000);
+    const normBid = Math.min(Math.max(bidChange / 8, 0), 1);
+    const normReal = Math.min(Math.max(realChange / 9, 0), 1);
+    const warnScore = warnType === 5 ? 1.0 : warnType === 4 ? 0.85 : 0.3;
+    const normAmount = Math.min(Math.max(Math.log10(amount + 1) / 9, 0), 1);
+    const normVolRatio = Math.min(Math.max(volumeRatio / 8, 0), 1);
+    const normVolumeEst = Math.min(Math.max(Math.log10(bidVolumeEst + 1) / 5.5, 0), 1);
+    let total = normBid * 0.32 + normReal * 0.22 + warnScore * 0.16 + normAmount * 0.12 + normVolRatio * 0.08 + normVolumeEst * 0.10;
+    let prob = total * 100;
+    prob = Math.min(Math.max(prob, 0), 100);
+    let confidence = 70 + Math.floor(normBid * 12) + Math.floor(normAmount * 8);
+    confidence = Math.min(confidence, 96);
+    return { probability: Math.round(prob), confidence };
+}
+function isEligibleTop(stock) {
+    let name = stock.f14 || '';
+    if (name.includes('ST') || name.includes('*ST')) return false;
+    if ((stock.f4 || 0) <= 0 || (stock.f5 || 0) === 0) return false;
+    let yestChg = getYesterdayChange(stock);
+    if (yestChg >= 9.5) return false;
+    let bidChg = getBidChange(stock);
+    if (bidChg >= 7) return false;
+    return true;
+}
+function renderTop3(top3List) {
+    const container = document.getElementById('top3CardsArea');
+    if (!container) return;
+    if (!top3List || top3List.length === 0) {
+        container.innerHTML = `<div class="empty-state"><i class="fa fa-warning"></i> 暂无符合条件股票</div>`;
+        return;
+    }
+    const medals = ['🥇 第1名', '🥈 第2名', '🥉 第3名'];
+    let html = '';
+    top3List.forEach((item, idx) => {
+        let sign = item.bidChange > 0 ? '+' : '';
+        let cls = item.bidChange > 0 ? 'up' : '';
+        const tdxLink = `http://www.treeid/code_${item.code}`;
+        html += `
+        <div class="stock-card" onclick="window.open('${tdxLink}')">
+            <div class="card-rank">${medals[idx]}</div>
+            <div class="stock-name">${item.name}</div>
+            <div class="stock-code">${item.code}</div>
+            <div class="prob-section">
+                <span class="prob-value">${item.probability}%</span><span class="prob-label">涨停率</span>
+            </div>
+            <div class="bid-change ${cls}">${sign}${item.bidChange.toFixed(2)}% <span style="font-size:14px">竞价涨幅</span></div>
+            <div class="info-row">
+                <span><i class="fa fa-shield"></i> 可信度 ${item.confidence}%</span>
+                <span><i class="fa fa-bolt"></i> AI智能研判</span>
+            </div>
+        </div>`;
+    });
+    container.innerHTML = html;
+}
+async function fetchTopPanel(){
+    const wrap = document.getElementById('top3CardsArea');
+    wrap.innerHTML = `<div class="loading-placeholder"><div class="spinner"></div><div>正在获取竞价快照...</div></div>`;
+    try{
+        const res = await fetch(STOCK_API);
+        const json = await res.json();
+        if(json.rc!==0||!json.data?.diff) throw "数据异常";
+        const raw = json.data.diff;
+        const filtered = raw.filter(s=>isEligibleTop(s));
+        const list = filtered.map(s=>{
+            const p = computeAiProbabilityTop(s);
+            return {
+                code:s.f12,name:s.f14,
+                probability:p.probability,confidence:p.confidence,
+                bidChange:getBidChange(s)
+            };
+        });
+        list.sort((a,b)=>b.probability-a.probability);
+        cachedTop3 = list.slice(0,3);
+        isDataLockedTop = true;
+        renderTop3(cachedTop3);
+        showToast(`✅ 左侧面板数据加载完成`,'success');
+    }catch(e){
+        wrap.innerHTML = `<div class="empty-state">获取失败 <br><button onclick="fetchTopPanel()" class="tdx-export-btn">重试</button></div>`;
+    }
+}
+function exportTop3ToTdx(){
+    if(!cachedTop3.length){showToast("暂无数据");return;}
+    let str = "";
+    cachedTop3.forEach(item=>{
+        let m = item.code.startsWith('6')?'1':((item.code.startsWith('4')||item.code.startsWith('8'))?'2':'0');
+        str += `${m}#${item.code}|`;
+    });
+    str = str.slice(0,-1);
+    window.location.href=`http://www.treeid/AddToBlock_${str}`;
+}
+
+// ===================== 右侧面板 表格选股逻辑 =====================
+function computeAiProbabilityBot(stock) {
+    const bidChange = getBidChange(stock);
+    const warnType = stock.f630 || 0;
+    const yesterdayChange = getYesterdayChange(stock);
+    const circulationMarketValue = stock.f10 || 0;
+    const bidVolume = stock.f5 || 0;
+    let relativeVolumeScore = 0.3;
+    if (circulationMarketValue > 0) {
+        const rv = bidVolume / (circulationMarketValue / 10000);
+        if(rv>=3) relativeVolumeScore=1.0;
+        else if(rv>=2) relativeVolumeScore=0.9;
+        else if(rv>=1) relativeVolumeScore=0.75;
+        else if(rv>=0.5) relativeVolumeScore=0.55;
+    }
+    let warnScore = warnType===5?1.0:(warnType===4?0.85:0.2);
+    let bidChangeScore = 0.1;
+    if(bidChange>=7&&bidChange<=9) bidChangeScore=1.0;
+    else if(bidChange>=5) bidChangeScore=0.8;
+    else if(bidChange>=3) bidChangeScore=0.6;
+    else if(bidChange>=1) bidChangeScore=0.4;
+    else if(bidChange>=0) bidChangeScore=0.25;
+    let yestScore = yesterdayChange>=9.5?1.0:(yesterdayChange>=7?0.7:(yesterdayChange>=3?0.5:0.3));
+    let mvScore = circulationMarketValue<50?1.0:(circulationMarketValue<100?0.8:(circulationMarketValue<200?0.5:0.3));
+    let base = relativeVolumeScore*0.3 + warnScore*0.2 + bidChangeScore*0.2 + yestScore*0.15 + mvScore*0.10;
+    let prob = Math.max(8,Math.min(96,Math.round(base*100)));
+    return {probability:prob,confidence:72};
+}
+function isEligibleBot(stock){
+    let name = stock.f14||'';
+    if(name.includes('ST')||name.includes('*ST')) return false;
+    if((stock.f4||0)<=0||(stock.f5||0)===0) return false;
+    let yest = getYesterdayChange(stock);
+    if(yest>=9.5) return false;
+    let bid = getBidChange(stock);
+    if(bid>=9.5) return false;
+    return true;
+}
+function linkToSoftware(code){
+    if(linkMode==='tdx'){
+        let m = code.startsWith('6')?'1':((code.startsWith('4')||code.startsWith('8'))?'2':'0');
+        window.location.href=`http://www.treeid/AddToBlock_${m}#${code}`;
+        showToast(`联动通达信 ${code}`,'success');
+    }else{
+        const iframe = document.createElement('iframe');
+        iframe.style.display='none';
+        iframe.src=`dzh://VIEWSTOCK?PAGE=技术分析&LABEL=${code}`;
+        document.body.appendChild(iframe);
+        setTimeout(()=>iframe.remove(),1000);
+    }
+}
+function switchLinkMode(){
+    linkMode = linkMode==='tdx'?'dzh':'tdx';
+    const btn = document.getElementById('switchLinkBtn');
+    btn.innerHTML = linkMode==='tdx'?`<i class="fa fa-exchange"></i> 联动：通达信`:`<i class="fa fa-exchange"></i> 联动：大智慧`;
+    showToast(`切换联动模式：${linkMode}`);
+}
+function renderTable(){
+    const wrap = document.getElementById('top10TableArea');
+    const list = cachedTopList.slice(0,showCount);
+    if(!list.length){
+        wrap.innerHTML = `<div class="empty-state">暂无符合条件股票</div>`;
+        return;
+    }
+    let html = `<table class="stock-table"><thead><tr>
+        <th>排名</th><th>代码</th><th>名称</th><th>竞价涨幅</th><th>实时涨幅</th>
+        <th>涨速</th><th>行业</th><th>省份</th><th>概念</th><th>涨停率</th><th>可信度</th>
+        </tr></thead><tbody>`;
+    list.forEach((item,idx)=>{
+        const rcls = item.realChange < item.bidChange ? 'real-green' : (item.realChange>0?'up':'down');
+        const bcls = item.bidChange>0?'up':'down';
+        const s1 = item.bidChange>0?'+':'';
+        const s2 = item.realChange>0?'+':'';
+        html += `<tr>
+        <td class="rank-col">${idx+1}</td>
+        <td class="code-click" onclick="linkToSoftware('${item.code}')">${item.code}</td>
+        <td>${item.name}</td>
+        <td class="${bcls}">${s1}${item.bidChange.toFixed(2)}%</td>
+        <td class="${rcls}">${s2}${item.realChange.toFixed(2)}%</td>
+        <td>${item.speed.toFixed(2)}</td>
+        <td>${item.industry}</td>
+        <td>${item.province}</td>
+        <td style="max-width:180px;white-space:pre-wrap">${item.concept}</td>
+        <td class="up">${item.probability}%</td>
+        <td>${item.confidence}%</td>
+        </tr>`;
+    });
+    html += `</tbody></table>`;
+    wrap.innerHTML = html;
+}
+async function fetchBotPanel(){
+    const wrap = document.getElementById('top10TableArea');
+    if(isDataCachedBot){ renderTable();return; }
+    wrap.innerHTML = `<div class="loading-placeholder"><div class="spinner"></div><div>选股加载中...</div></div>`;
+    try{
+        const res = await fetch(STOCK_API);
+        const json = await res.json();
+        if(json.rc!==0||!json.data?.diff) throw "数据异常";
+        const raw = json.data.diff;
+        const filtered = raw.filter(s=>isEligibleBot(s));
+        let arr = filtered.map(s=>{
+            const p = computeAiProbabilityBot(s);
+            return {
+                code:s.f12,name:s.f14,
+                probability:p.probability,confidence:p.confidence,
+                bidChange:getBidChange(s),
+                realChange:s.f3||0,
+                speed:s.f10||0,
+                industry:s.f100||'-',
+                province:s.f102||'-',
+                concept:s.f103||'-',
+                raw:s
+            };
+        });
+        arr.sort((a,b)=>b.probability-a.probability);
+        cachedTopList = arr;
+        isDataCachedBot = true;
+        renderTable();
+        showToast("✅右侧选股缓存完成",'success');
+    }catch(e){
+        wrap.innerHTML = `<div class="empty-state">获取失败<br><button onclick="fetchBotPanel()" class="tdx-export-btn">重试</button></div>`;
+    }
+}
+async function refreshRealTimeBot(){
+    if(!isDataCachedBot){
+        showToast("无缓存，自动选股");
+        await fetchBotPanel();
+        return;
+    }
+    try{
+        const res = await fetch(STOCK_API);
+        const json = await res.json();
+        json.data.diff.forEach(s=>{
+            const find = cachedTopList.find(x=>x.code===s.f12);
+            if(find) find.realChange = s.f3||0;
+        });
+        renderTable();
+        showToast("✅实时涨幅更新成功",'success');
+    }catch(e){
+        showToast("更新失败",'error');
+    }
+}
+function reLockBot(){
+    if(!isBefore930()){
+        showToast("❌9:30后禁止重新选股",'error');
+        return;
+    }
+    isDataCachedBot = false;
+    fetchBotPanel();
+}
+function exportBotTdx(){
+    const list = cachedTopList.slice(0,showCount);
+    if(!list.length){showToast("暂无数据");return;}
+    let str = "";
+    list.forEach(item=>{
+        let m = item.code.startsWith('6')?'1':((item.code.startsWith('4')||item.code.startsWith('8'))?'2':'0');
+        str += `${m}#${item.code}|`;
+    });
+    str = str.slice(0,-1);
+    window.location.href=`http://www.treeid/AddToBlock_${str}`;
+}
+function changeShowCount(){
+    const sel = document.getElementById('showCountSelect');
+    showCount = parseInt(sel.value);
+    renderTable();
+}
+
+// ===================== 页面初始化 =====================
+window.addEventListener('DOMContentLoaded',async ()=>{
+    fetchTopPanel();
+    fetchBotPanel();
+
+    // 左侧按钮
+    document.getElementById('exportTop3Btn').onclick = exportTop3ToTdx;
+    document.getElementById('refreshLockedBtn').onclick = fetchTopPanel;
+
+    // 右侧按钮
+    document.getElementById('exportTop10Btn').onclick = exportBotTdx;
+    document.getElementById('refreshLockedBtnBot').onclick = reLockBot;
+    document.getElementById('refreshRealTimeBtn').onclick = refreshRealTimeBot;
+    document.getElementById('switchLinkBtn').onclick = switchLinkMode;
+    document.getElementById('showCountSelect').onchange = changeShowCount;
+
+    updateAllTime();
+    setInterval(updateAllTime,1000);
+});
+</script>
+</body>
+</html>

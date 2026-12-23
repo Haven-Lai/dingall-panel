@@ -157,6 +157,9 @@ class Handler(BaseHTTPRequestHandler):
         if path in ("/auction", "/auction.html"):
             return self._serve_file("auction.html")
 
+        if path in ("/auction-analysis", "/auction-analysis.html", "/auction_analysis"):
+            return self._serve_file("auction-analysis.html")
+
         if path in ("/api/auction/state", "/api/auction_state"):
             try:
                 data = auction_core.state_payload()
