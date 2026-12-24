@@ -6,9 +6,11 @@ N5-Wencai · 自然语言选股（同花顺问财风格）
 纯标准库。服务端：把中文条件句解析成结构化条件 -> 用全市场快照过滤 -> 排序返回。
 数据源：东财 push2 clist（全市场约 5570 只，含集合竞价字段 f615-f620、行业 f100、概念 f103）。
 """
+import os
 import re
 import json
 import time
+import threading
 from datetime import datetime
 from concurrent.futures import ThreadPoolExecutor
 
@@ -814,3 +816,95 @@ def meta():
                       "排除类：剔除ST、非ST、剔除创业板、不要科创板、剔除昨日一字板",
                       "金额不带单位时：数值 < 100 按「亿」，≥ 100 按「万」",
                       "排序：按竞价额降序 / 按换手率从高到低；条数：前20只"]}
+
+
+# ---------------------------------------------------------------- 我的收藏（策略快照）
+# 浏览器 localStorage 为主（换浏览器/清缓存也不怕服务端重启丢），服务端 .runtime 存一份快照
+# 供多设备对齐：谁的时间戳（逻辑时钟，单调递增）新谁说了算，旧快照直接回传服务端最新版。
+_FAV_FILE = os.path.join(ac.RUNTIME_DIR, "screener_favorites.json")
+_FAV_LOCK = threading.Lock()
+_FAV_MAX = 80
+
+
+def _fav_clean(payload):
+    """校验并规整 {updated, items:[{id,name,q,sort,desc,created,updated}]}；坏数据返回 None。"""
+    if not isinstance(payload, dict):
+        return None
+    items = payload.get("items")
+    if not isinstance(items, list):
+        return None
+    out, seen = [], set()
+    for it in items:
+        if not isinstance(it, dict):
+            continue
+        q = str(it.get("q") or "").strip()[:500]
+        if not q:
+            continue
+        fid = str(it.get("id") or "").strip()[:48]
+        if not fid or fid in seen:
+            continue
+        seen.add(fid)
+        name = re.sub(r"\s+", " ", str(it.get("name") or "")).strip()[:40]
+        if not name:
+            name = "策略 %d" % (len(out) + 1)
+        sort = it.get("sort")
+        sort = str(sort).strip()[:24] if sort else ""
+        try:
+            created = float(it.get("created") or 0)
+        except Exception:
+            created = 0.0
+        try:
+            updated = float(it.get("updated") or 0)
+        except Exception:
+            updated = 0.0
+        out.append({"id": fid, "name": name, "q": q, "sort": sort,
+                    "desc": bool(it.get("desc", True)),
+                    "created": created, "updated": updated})
+    if len(out) > _FAV_MAX:
+        out.sort(key=lambda x: x["updated"], reverse=True)
+        out = out[:_FAV_MAX]
+    try:
+        upd = float(payload.get("updated") or 0)
+    except Exception:
+        upd = 0.0
+    return {"updated": upd, "items": out}
+
+
+def _fav_read():
+    try:
+        with open(_FAV_FILE, "r", encoding="utf-8") as f:
+            d = _fav_clean(json.load(f))
+        if d:
+            return d
+    except Exception:
+        pass
+    return {"updated": 0.0, "items": []}
+
+
+def favorites_get():
+    with _FAV_LOCK:
+        cur = _fav_read()
+    return {"ok": True, "updated": cur["updated"], "items": cur["items"]}
+
+
+def favorites_put(payload):
+    incoming = _fav_clean(payload)
+    if incoming is None:
+        return {"ok": False, "error": "bad payload", "updated": 0.0, "items": []}
+    if incoming["updated"] <= 0:
+        incoming["updated"] = time.time() * 1000
+    with _FAV_LOCK:
+        cur = _fav_read()
+        if incoming["updated"] <= cur["updated"]:
+            # 旧快照（另一端已经改过）：不回写，直接把服务端最新版回给前端对齐
+            return {"ok": True, "stale": True, "updated": cur["updated"], "items": cur["items"]}
+        try:
+            os.makedirs(os.path.dirname(_FAV_FILE), exist_ok=True)
+            tmp = _FAV_FILE + ".tmp"
+            with open(tmp, "w", encoding="utf-8") as f:
+                json.dump(incoming, f, ensure_ascii=False)
+            os.replace(tmp, _FAV_FILE)
+        except Exception as e:
+            return {"ok": False, "error": "%s: %s" % (type(e).__name__, str(e)[:120]),
+                    "updated": cur["updated"], "items": cur["items"]}
+    return {"ok": True, "updated": incoming["updated"], "items": incoming["items"]}

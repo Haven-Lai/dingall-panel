@@ -127,6 +127,18 @@ class Handler(BaseHTTPRequestHandler):
     def do_POST(self):
         u = urlparse(self.path)
         path = u.path.rstrip("/") or "/"
+        if path in ("/api/screener/favorites", "/api/screener_favorites"):
+            try:
+                n = int(self.headers.get("Content-Length") or 0)
+                raw = self.rfile.read(n).decode("utf-8", "ignore") if n > 0 else "{}"
+                try:
+                    payload = json.loads(raw) if raw.strip() else {}
+                except Exception:
+                    payload = {}
+                res = screener.favorites_put(payload)
+            except Exception as e:
+                res = {"ok": False, "error": "%s: %s" % (type(e).__name__, str(e)[:200]), "updated": 0, "items": []}
+            return self._send(200, json.dumps(res, ensure_ascii=False))
         if path in ("/api/screener/query", "/api/screener_query"):
             try:
                 n = int(self.headers.get("Content-Length") or 0)
@@ -199,6 +211,13 @@ class Handler(BaseHTTPRequestHandler):
                 data = screener.meta()
             except Exception as e:
                 data = {"examples": [], "fields": [], "error": "%s: %s" % (type(e).__name__, str(e)[:200])}
+            return self._send(200, json.dumps(data, ensure_ascii=False))
+
+        if path in ("/api/screener/favorites", "/api/screener_favorites"):
+            try:
+                data = screener.favorites_get()
+            except Exception as e:
+                data = {"ok": False, "error": "%s: %s" % (type(e).__name__, str(e)[:200]), "updated": 0, "items": []}
             return self._send(200, json.dumps(data, ensure_ascii=False))
 
         if path in ("/api/auction/analysis/state", "/api/auction_analysis_state"):

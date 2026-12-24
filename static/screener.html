@@ -25,6 +25,18 @@ body{background:#f2f4f8;color:#1c2430;font:14px/1.55 -apple-system,BlinkMacSyste
 .presets .lbl{font-size:12px;color:#8592a6;margin-right:2px;}
 .pchip{max-width:420px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-size:12px;color:#3a4a63;background:#f1f5fb;border:1px solid #dde6f3;border-radius:999px;padding:3px 11px;cursor:pointer;transition:.12s;}
 .pchip:hover{background:#e3edfc;border-color:#b9d0f6;color:#1f4fb8;}
+.favs{display:flex;flex-wrap:wrap;gap:6px;margin-top:9px;align-items:center;min-height:26px;}
+.favs .lbl{font-size:12px;color:#8592a6;margin-right:2px;}
+.favs .none{font-size:12px;color:#a6b0bf;}
+.fchip{display:inline-flex;align-items:center;gap:2px;max-width:340px;background:#fff8e6;border:1px solid #efd9a4;border-radius:999px;padding:2px 4px 2px 10px;font-size:12px;color:#7a5a00;transition:.12s;}
+.fchip.on{background:#ffedc2;border-color:#e2bd66;box-shadow:0 0 0 2px rgba(226,189,102,.25);}
+.fchip .fstar{color:#e39a0c;font-size:12px;line-height:1;margin-right:3px;}
+.fchip .fname{cursor:pointer;max-width:210px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-weight:600;}
+.fchip .fname:hover{text-decoration:underline;}
+.fchip .ficon{border:0;background:transparent;color:#a2803a;cursor:pointer;font-size:12px;line-height:1;padding:3px 5px;border-radius:50%;}
+.fchip .ficon:hover{background:#f3e2b8;color:#6b4a00;}
+.fchip .ficon.del:hover{background:#f7d9d2;color:#a8301c;}
+.fchip input.finput{width:160px;height:22px;border:1px solid #e0b95c;border-radius:999px;padding:0 9px;font-size:12px;color:#1c2430;background:#fff;outline:none;}
 .parsed{display:flex;flex-wrap:wrap;gap:6px;margin-top:12px;min-height:0;}
 .chip{display:inline-flex;align-items:center;gap:5px;padding:3px 10px;border-radius:999px;font-size:12px;border:1px solid transparent;}
 .chip.ok{background:#e8f6ee;border-color:#b7e2c8;color:#14633a;}
@@ -94,6 +106,7 @@ details.help .hbody{padding-bottom:14px;border-top:1px dashed #e6ebf3;}
       <button id="go">选股</button>
     </div>
     <div class="presets" id="presets"><span class="lbl">示例：</span></div>
+    <div class="favs" id="favs"></div>
     <div class="parsed" id="parsed"></div>
     <div class="msg" id="msg"></div>
   </div>
@@ -118,6 +131,7 @@ details.help .hbody{padding-bottom:14px;border-top:1px dashed #e6ebf3;}
       <option value="y_amt">昨日成交额</option>
     </select>
     <button class="btn" id="dirbtn" title="切换升/降序">↓ 降序</button>
+    <button class="btn" id="favbtn" title="把当前查询语句和排序方式收藏到「我的收藏」">☆ 收藏此策略</button>
     <button class="btn" id="copybtn">复制代码</button>
     <button class="btn strong" id="csvbtn">导出 CSV</button>
   </div>
@@ -245,6 +259,7 @@ async function run(q, keepSort){
   $("q").value = q;
   if(!keepSort){ SORT_FIELD = null; SORT_DESC = true; }
   LAST_Q = q;
+  renderFavs();
   $("go").disabled = true; $("go").textContent = "选股中…";
   try{
     const body = { q };
@@ -317,6 +332,147 @@ function toggleDir(){
   run(LAST_Q, true);
 }
 
+/* ---------------- 我的收藏：localStorage 本地为主 + 服务端快照双向同步 ---------------- */
+const FAV_KEY = "wc_favs_v1";
+let FAV = { updated: 0, items: [] };
+let FAV_EDIT = null;      // 正在改名的收藏 id
+
+function favLocalLoad(){
+  try{
+    const d = JSON.parse(localStorage.getItem(FAV_KEY) || "null");
+    if(d && Array.isArray(d.items)) return { updated: +d.updated || 0, items: d.items.filter(x => x && x.id && x.q) };
+  }catch(e){}
+  return { updated: 0, items: [] };
+}
+function favLocalSave(){ try{ localStorage.setItem(FAV_KEY, JSON.stringify(FAV)); }catch(e){} }
+
+async function favInit(){
+  FAV = favLocalLoad();
+  renderFavs();
+  try{
+    const r = await fetch("/api/screener/favorites");
+    const s = await r.json();
+    if(!s || !s.ok) return;
+    const su = +s.updated || 0;
+    if(su > FAV.updated){               // 服务端更新（另一台设备改过 / 本机首次用）：采用服务端
+      FAV = { updated: su, items: s.items || [] };
+      favLocalSave(); renderFavs();
+    }else if(FAV.updated > su){         // 本机更新（或服务端被重启清空）：把本机快照推上去
+      favPush();
+    }
+  }catch(e){ /* 离线：只用本地 */ }
+}
+function favPush(){
+  fetch("/api/screener/favorites", { method:"POST", headers:{ "Content-Type":"application/json" }, body: JSON.stringify(FAV) })
+    .then(r => r.json())
+    .then(s => {
+      if(!s || !s.ok) return;
+      const su = +s.updated || 0;
+      if(su > FAV.updated){ FAV = { updated: su, items: s.items || [] }; favLocalSave(); renderFavs(); }
+    }).catch(() => {});
+}
+function favBump(){
+  FAV.updated = Math.max(Date.now(), (+FAV.updated || 0) + 1);   // 逻辑时钟：保证比已见过的版本都新
+  favLocalSave(); renderFavs(); favPush();
+}
+function favAutoName(q){
+  let s = String(q || "").replace(/[，,；;\n]+/g, " ").replace(/\s+/g, " ").trim();
+  if(s.length > 16) s = s.slice(0, 16) + "…";
+  return s || "我的策略";
+}
+function favAdd(){
+  const q = String(LAST_Q || $("q").value || "").trim();
+  if(!q){ toast("先输入策略再收藏"); $("q").focus(); return; }
+  if(!CUR || CUR.ok === false || !CUR.rows){ toast("先点「选股」跑出结果再收藏"); return; }
+  const dup = FAV.items.find(x => String(x.q || "").trim() === q);
+  if(dup){ toast("已收藏过：「" + dup.name + "」"); return; }
+  const now = Date.now();
+  const it = { id: "f" + now.toString(36) + Math.random().toString(36).slice(2, 6),
+               name: favAutoName(q), q: q,
+               sort: CUR.sort ? CUR.sort.field : "", desc: CUR.sort ? !!CUR.sort.desc : true,
+               created: now, updated: now };
+  FAV.items.unshift(it);
+  favBump();
+  toast("已收藏：「" + it.name + "」· 点 ✎ 或双击名称可改名");
+}
+function favRun(it){
+  if(FAV_EDIT) return;
+  SORT_FIELD = it.sort || null;
+  SORT_DESC = it.desc !== false;
+  run(it.q, true);
+}
+function favRename(id, name){
+  const it = FAV.items.find(x => x.id === id);
+  FAV_EDIT = null;
+  if(!it){ renderFavs(); return; }
+  name = String(name || "").replace(/\s+/g, " ").trim().slice(0, 40);
+  if(!name || name === it.name){ renderFavs(); return; }
+  it.name = name; it.updated = Date.now();
+  favBump();
+  toast("策略已改名为：「" + name + "」");
+}
+function favDel(id){
+  const it = FAV.items.find(x => x.id === id);
+  if(!it) return;
+  FAV.items = FAV.items.filter(x => x.id !== id);
+  FAV_EDIT = null;
+  favBump();
+  toast("已删除收藏：「" + it.name + "」");
+}
+function renderFavs(){
+  const box = $("favs");
+  if(!box) return;
+  let h = '<span class="lbl">我的收藏：</span>';
+  if(!FAV.items.length){
+    h += '<span class="none">还没有收藏 —— 选股后点「☆ 收藏此策略」，策略名可随时修改</span>';
+  }
+  FAV.items.forEach(it => {
+    const on = (LAST_Q && LAST_Q === it.q) ? " on" : "";
+    const tip = "策略：" + it.q + (it.sort ? ("\n排序：" + it.sort + (it.desc === false ? " ↑" : " ↓")) : "");
+    if(FAV_EDIT === it.id){
+      h += '<span class="fchip' + on + '"><span class="fstar">★</span>' +
+           '<input class="finput" data-id="' + esc(it.id) + '" maxlength="40" value="' + esc(it.name) + '" title="输入策略名称，回车保存，Esc 取消"></span>';
+    }else{
+      h += '<span class="fchip' + on + '" data-id="' + esc(it.id) + '">' +
+           '<span class="fstar">★</span>' +
+           '<span class="fname" title="' + esc(tip + "\n点击运行 · 双击改名") + '">' + esc(it.name) + '</span>' +
+           '<button class="ficon" data-act="edit" title="修改策略名称">✎</button>' +
+           '<button class="ficon del" data-act="del" title="删除收藏">×</button>' +
+           '</span>';
+    }
+  });
+  box.innerHTML = h;
+
+  const inp = box.querySelector("input.finput");
+  if(inp){
+    inp.focus(); inp.select();
+    let done = false;
+    const fin = ok => { if(done) return; done = true; if(ok) favRename(inp.dataset.id, inp.value); else { FAV_EDIT = null; renderFavs(); } };
+    inp.addEventListener("keydown", e => {
+      if(e.key === "Enter"){ e.preventDefault(); fin(true); }
+      else if(e.key === "Escape"){ e.preventDefault(); fin(false); }
+      e.stopPropagation();
+    });
+    inp.addEventListener("blur", () => fin(true));
+    inp.addEventListener("click", e => e.stopPropagation());
+    return;
+  }
+  box.querySelectorAll(".fchip").forEach(ch => {
+    const id = ch.dataset.id;
+    const it = FAV.items.find(x => x.id === id);
+    if(!it) return;
+    const fn = ch.querySelector(".fname");
+    if(fn){
+      fn.onclick = () => favRun(it);
+      fn.ondblclick = () => { FAV_EDIT = id; renderFavs(); };
+    }
+    const ed = ch.querySelector('[data-act="edit"]');
+    if(ed) ed.onclick = e => { e.stopPropagation(); FAV_EDIT = id; renderFavs(); };
+    const dl = ch.querySelector('[data-act="del"]');
+    if(dl) dl.onclick = e => { e.stopPropagation(); favDel(id); };
+  });
+}
+
 async function init(){
   try{
     const r = await fetch("/api/screener/meta");
@@ -344,8 +500,10 @@ async function init(){
   $("go").onclick = () => run($("q").value);
   $("sortsel").onchange = normSortSel;
   $("dirbtn").onclick = toggleDir;
+  $("favbtn").onclick = favAdd;
   $("copybtn").onclick = copyCodes;
   $("csvbtn").onclick = exportCsv;
+  favInit();
   $("q").focus();
 }
 init();
