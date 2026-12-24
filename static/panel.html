@@ -88,8 +88,8 @@
          border-radius:8px;cursor:pointer;font-size:13px;transition:.15s;text-decoration:none;}
   .topnav .tab:hover{color:var(--text);}
   .topnav .tab.active{background:#1f2329;color:#fff;border-color:#1f2329;}
-  #view-sentiment,#view-lianban,#view-auction,#view-analysis{position:fixed;left:0;right:0;top:54px;bottom:0;}
-  #view-sentiment iframe,#view-lianban iframe,#view-auction iframe,#view-analysis iframe{width:100%;height:100%;border:0;display:block;background:#f5f7fa;}
+  #view-sentiment,#view-lianban,#view-auction,#view-analysis,#view-screener{position:fixed;left:0;right:0;top:54px;bottom:0;}
+  #view-sentiment iframe,#view-lianban iframe,#view-auction iframe,#view-analysis iframe,#view-screener iframe{width:100%;height:100%;border:0;display:block;background:#f5f7fa;}
   #view-lianban iframe{background:#152030;}
   #view-analysis iframe{background:#0f1219;}
 </style>
@@ -103,6 +103,7 @@
     <button class="tab" data-view="lianban">连板复盘</button>
     <button class="tab" data-view="auction">N5-DeepS</button>
     <button class="tab" data-view="analysis">竞价分析系统</button>
+    <button class="tab" data-view="screener">问财选股</button>
     <a class="tab" id="newWin" href="/sentiment" target="_blank" rel="noopener">↗ 新窗口</a>
   </div>
 </div>
@@ -144,6 +145,9 @@
 </section>
 <section id="view-analysis" style="display:none">
   <iframe src="/auction-analysis" title="竞价分析系统" allow="fullscreen"></iframe>
+</section>
+<section id="view-screener" style="display:none">
+  <iframe src="/screener" title="问财选股" allow="fullscreen"></iframe>
 </section>
 
 <script>
@@ -605,7 +609,7 @@ $("pauseBtn").onclick = ()=>{
 };
 $("search").addEventListener("input", renderPosts);
 
-const VIEWS = ['feed','sentiment','lianban','auction','analysis'];
+const VIEWS = ['feed','sentiment','lianban','auction','analysis','screener'];
 document.querySelectorAll('button.tab').forEach(b=>{
   b.onclick = ()=>{
     const v = b.dataset.view;

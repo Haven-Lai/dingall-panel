@@ -36,6 +36,7 @@ sys.path.insert(0, BASE_DIR)
 import dingall_core
 import sentiment_core
 import auction_core
+import screener
 from sentiment_core import STATE, LOCK, build_kline
 
 MIME = {
@@ -126,26 +127,50 @@ class Handler(BaseHTTPRequestHandler):
     def do_POST(self):
         u = urlparse(self.path)
         path = u.path.rstrip("/") or "/"
-        if path not in ("/api/auction/score", "/api/auction_score"):
-            if path in ("/api/auction/analysis/lock", "/api/auction_analysis_lock"):
-                try:
-                    data = auction_core.analysis_lock()
-                except Exception as e:
-                    data = {"locked": False, "error": "%s: %s" % (type(e).__name__, str(e)[:200])}
-                return self._send(200, json.dumps(data, ensure_ascii=False))
-            return self._send(404, json.dumps({"ok": False, "error": "not found"}, ensure_ascii=False))
-        try:
-            n = int(self.headers.get("Content-Length") or 0)
-            raw = self.rfile.read(n).decode("utf-8", "ignore") if n > 0 else "{}"
+        if path in ("/api/screener/query", "/api/screener_query"):
             try:
-                payload = json.loads(raw) if raw.strip() else {}
-            except Exception:
-                payload = {"text": raw}
-            text = payload.get("text") if isinstance(payload, dict) else ""
-            res = auction_core.score_text(text or "")
-        except Exception as e:
-            res = {"ok": False, "error": "%s: %s" % (type(e).__name__, str(e)[:200])}
-        return self._send(200, json.dumps(res, ensure_ascii=False))
+                n = int(self.headers.get("Content-Length") or 0)
+                raw = self.rfile.read(n).decode("utf-8", "ignore") if n > 0 else "{}"
+                try:
+                    payload = json.loads(raw) if raw.strip() else {}
+                except Exception:
+                    payload = {"q": raw}
+                if not isinstance(payload, dict):
+                    payload = {}
+                q = payload.get("q") or payload.get("text") or payload.get("query") or ""
+                sort = payload.get("sort") or None
+                desc = payload.get("desc")
+                if desc is not None:
+                    desc = bool(desc)
+                limit = payload.get("limit")
+                try:
+                    limit = int(limit) if limit else None
+                except Exception:
+                    limit = None
+                res = screener.query(q, sort=sort, desc=desc, limit=limit)
+            except Exception as e:
+                res = {"ok": False, "error": "%s: %s" % (type(e).__name__, str(e)[:200])}
+            return self._send(200, json.dumps(res, ensure_ascii=False))
+        if path in ("/api/auction/score", "/api/auction_score"):
+            try:
+                n = int(self.headers.get("Content-Length") or 0)
+                raw = self.rfile.read(n).decode("utf-8", "ignore") if n > 0 else "{}"
+                try:
+                    payload = json.loads(raw) if raw.strip() else {}
+                except Exception:
+                    payload = {"text": raw}
+                text = payload.get("text") if isinstance(payload, dict) else ""
+                res = auction_core.score_text(text or "")
+            except Exception as e:
+                res = {"ok": False, "error": "%s: %s" % (type(e).__name__, str(e)[:200])}
+            return self._send(200, json.dumps(res, ensure_ascii=False))
+        if path in ("/api/auction/analysis/lock", "/api/auction_analysis_lock"):
+            try:
+                data = auction_core.analysis_lock()
+            except Exception as e:
+                data = {"locked": False, "error": "%s: %s" % (type(e).__name__, str(e)[:200])}
+            return self._send(200, json.dumps(data, ensure_ascii=False))
+        return self._send(404, json.dumps({"ok": False, "error": "not found"}, ensure_ascii=False))
 
     def do_GET(self):
         u = urlparse(self.path)
@@ -165,6 +190,16 @@ class Handler(BaseHTTPRequestHandler):
 
         if path in ("/auction-analysis", "/auction-analysis.html", "/auction_analysis"):
             return self._serve_file("auction-analysis.html")
+
+        if path in ("/screener", "/screener.html", "/wencai", "/wencai.html"):
+            return self._serve_file("screener.html")
+
+        if path in ("/api/screener/meta", "/api/screener_meta"):
+            try:
+                data = screener.meta()
+            except Exception as e:
+                data = {"examples": [], "fields": [], "error": "%s: %s" % (type(e).__name__, str(e)[:200])}
+            return self._send(200, json.dumps(data, ensure_ascii=False))
 
         if path in ("/api/auction/analysis/state", "/api/auction_analysis_state"):
             try:

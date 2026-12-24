@@ -1,0 +1,354 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="default-src 'self'; style-src 'self' 'unsafe-inline'; script-src 'self' 'unsafe-inline'; connect-src 'self'; img-src 'self' data:;">
+<title>问财选股</title>
+<style>
+*{box-sizing:border-box;}
+html,body{margin:0;padding:0;}
+body{background:#f2f4f8;color:#1c2430;font:14px/1.55 -apple-system,BlinkMacSystemFont,"Segoe UI","PingFang SC","Microsoft YaHei",sans-serif;}
+.wrap{max-width:1400px;margin:0 auto;padding:16px 20px 48px;}
+.head{display:flex;align-items:baseline;gap:12px;flex-wrap:wrap;margin-bottom:12px;}
+.head h1{font-size:20px;margin:0;letter-spacing:.5px;}
+.head h1 span{color:#2f6fed;}
+.head .meta{color:#7a8699;font-size:12px;margin-left:auto;}
+.card{background:#fff;border:1px solid #e3e8f0;border-radius:14px;box-shadow:0 1px 3px rgba(16,24,40,.04);padding:16px 18px;}
+.searchbar{display:flex;gap:10px;}
+.searchbar input{flex:1;height:48px;border:2px solid #d9e0ec;border-radius:12px;padding:0 16px;font-size:16px;color:#1c2430;outline:none;background:#fbfcfe;transition:border-color .15s,box-shadow .15s;}
+.searchbar input:focus{border-color:#2f6fed;background:#fff;box-shadow:0 0 0 4px rgba(47,111,237,.10);}
+.searchbar button{height:48px;padding:0 28px;border:0;border-radius:12px;background:#2f6fed;color:#fff;font-size:16px;font-weight:600;cursor:pointer;white-space:nowrap;transition:background .15s;}
+.searchbar button:hover{background:#235bd0;}
+.searchbar button:disabled{background:#9db6ef;cursor:wait;}
+.presets{display:flex;flex-wrap:wrap;gap:6px;margin-top:11px;align-items:center;}
+.presets .lbl{font-size:12px;color:#8592a6;margin-right:2px;}
+.pchip{max-width:420px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-size:12px;color:#3a4a63;background:#f1f5fb;border:1px solid #dde6f3;border-radius:999px;padding:3px 11px;cursor:pointer;transition:.12s;}
+.pchip:hover{background:#e3edfc;border-color:#b9d0f6;color:#1f4fb8;}
+.parsed{display:flex;flex-wrap:wrap;gap:6px;margin-top:12px;min-height:0;}
+.chip{display:inline-flex;align-items:center;gap:5px;padding:3px 10px;border-radius:999px;font-size:12px;border:1px solid transparent;}
+.chip.ok{background:#e8f6ee;border-color:#b7e2c8;color:#14633a;}
+.chip.bad{background:#fff4e5;border-color:#f3d19e;color:#8a5300;}
+.chip.info{background:#eef2f8;border-color:#d9e2ef;color:#40526b;}
+.chip b{font-weight:600;}
+.msg{margin-top:12px;padding:10px 14px;border-radius:10px;font-size:13px;display:none;}
+.msg.err{display:block;background:#fdecec;border:1px solid #f5c2c0;color:#8f1d18;}
+.msg.warn{display:block;background:#fff8e6;border:1px solid #f1dfae;color:#7a5a00;}
+.bar{display:flex;align-items:center;gap:12px;flex-wrap:wrap;margin:14px 2px 8px;}
+.bar .hit{font-size:13px;color:#3a4a63;}
+.bar .hit b{color:#2f6fed;font-size:16px;margin:0 2px;}
+.bar .hit .dim{color:#8592a6;}
+.bar .sp{flex:1;}
+.bar select,.bar .btn{height:32px;border:1px solid #d9e0ec;border-radius:8px;background:#fff;color:#2a3547;font-size:12.5px;padding:0 10px;cursor:pointer;}
+.bar .btn:hover{background:#f3f6fb;}
+.bar .btn.strong{background:#1f2329;color:#fff;border-color:#1f2329;}
+.bar .btn.strong:hover{background:#343a42;}
+.tablewrap{background:#fff;border:1px solid #e3e8f0;border-radius:14px;overflow:auto;box-shadow:0 1px 3px rgba(16,24,40,.04);}
+table{border-collapse:collapse;width:100%;font-size:13px;}
+th,td{padding:8px 9px;border-bottom:1px solid #eef1f6;text-align:left;white-space:nowrap;}
+th{background:#f7f9fc;color:#5b6b82;font-weight:600;font-size:12px;position:sticky;top:0;z-index:1;}
+th.sortable{cursor:pointer;user-select:none;}
+th.sortable:hover{color:#2f6fed;}
+th .arr{font-size:10px;color:#2f6fed;margin-left:2px;}
+td.num,th.num{text-align:right;font-variant-numeric:tabular-nums;}
+tbody tr:hover{background:#f6faff;}
+tbody tr:last-child td{border-bottom:0;}
+.up{color:#d03a2f;}
+.dn{color:#128a4a;}
+.mut{color:#9aa6b8;}
+.code{font-family:Consolas,Menlo,monospace;font-size:12.5px;color:#2f6fed;text-decoration:none;}
+.code:hover{text-decoration:underline;}
+.nm{font-weight:600;color:#1c2430;margin-left:6px;}
+.bdg{display:inline-block;padding:1px 6px;border-radius:5px;font-size:11px;line-height:1.5;margin-right:4px;}
+.bdg.zt{background:#fdecec;color:#b3261e;}
+.bdg.lb{background:#ffe9d6;color:#b45309;}
+.bdg.yz{background:#eae7ff;color:#5b3fd6;}
+.ind{color:#40526b;}
+.cc{color:#8592a6;font-size:11.5px;}
+.empty{padding:50px 20px;text-align:center;color:#8592a6;font-size:13.5px;background:#fff;border:1px solid #e3e8f0;border-radius:14px;}
+.empty b{color:#3a4a63;}
+details.help{margin-top:16px;background:#fff;border:1px solid #e3e8f0;border-radius:14px;padding:0 18px;}
+details.help summary{cursor:pointer;padding:12px 0;font-size:13px;color:#3a4a63;font-weight:600;outline:none;}
+details.help .hbody{padding-bottom:14px;border-top:1px dashed #e6ebf3;}
+.fgrid{display:grid;grid-template-columns:88px 1fr;gap:8px 12px;padding-top:12px;font-size:12.5px;}
+.fgrid .g{color:#8592a6;}
+.fgrid .it{display:flex;flex-wrap:wrap;gap:6px;}
+.fgrid .it span{background:#f3f6fb;border:1px solid #e3eaf5;border-radius:6px;padding:1px 8px;color:#3a4a63;}
+.hnote{margin-top:10px;font-size:12px;color:#8592a6;line-height:1.8;}
+.hnote code{background:#f3f6fb;border-radius:4px;padding:1px 5px;color:#3a4a63;font-family:Consolas,Menlo,monospace;}
+.toast{position:fixed;left:50%;bottom:34px;transform:translateX(-50%);background:#1f2329;color:#fff;font-size:12.5px;padding:8px 16px;border-radius:9px;opacity:0;transition:opacity .2s;pointer-events:none;z-index:99;}
+.toast.on{opacity:.94;}
+</style>
+</head>
+<body>
+<div class="wrap">
+  <div class="head">
+    <h1>问财选股 <span>· 一句话选股</span></h1>
+    <div class="meta" id="hmeta">全市场加载中…</div>
+  </div>
+
+  <div class="card">
+    <div class="searchbar">
+      <input id="q" type="text" autocomplete="off" spellcheck="false"
+             placeholder="例：竞价涨幅3%到8%，竞价额大于3000万，流通市值30亿到300亿，非ST">
+      <button id="go">选股</button>
+    </div>
+    <div class="presets" id="presets"><span class="lbl">示例：</span></div>
+    <div class="parsed" id="parsed"></div>
+    <div class="msg" id="msg"></div>
+  </div>
+
+  <div class="bar" id="bar" style="display:none">
+    <div class="hit" id="hit"></div>
+    <div class="sp"></div>
+    <span style="font-size:12px;color:#8592a6">排序</span>
+    <select id="sortsel">
+      <option value="bidpct">竞价涨幅</option>
+      <option value="pct">涨跌幅</option>
+      <option value="bidamt">竞价额</option>
+      <option value="bidturn">竞价换手率</option>
+      <option value="bid_ratio">竞价额/流通市值</option>
+      <option value="turn">换手率</option>
+      <option value="vr">量比</option>
+      <option value="amt">成交额</option>
+      <option value="fcap">流通市值</option>
+      <option value="mcap">总市值</option>
+      <option value="price">现价</option>
+      <option value="speed">涨速</option>
+      <option value="y_amt">昨日成交额</option>
+    </select>
+    <button class="btn" id="dirbtn" title="切换升/降序">↓ 降序</button>
+    <button class="btn" id="copybtn">复制代码</button>
+    <button class="btn strong" id="csvbtn">导出 CSV</button>
+  </div>
+
+  <div id="result"><div class="empty">输入一句中文条件，点「选股」或按回车 —— 例如：<b>昨日涨停，竞价涨幅大于3%，竞价额大于3000万，流通市值30亿到300亿，非ST</b></div></div>
+
+  <details class="help">
+    <summary>支持的条件 / 写法说明</summary>
+    <div class="hbody" id="helpbody"></div>
+  </details>
+</div>
+<div class="toast" id="toast"></div>
+
+<script>
+const $ = id => document.getElementById(id);
+let LAST_Q = "";
+let CUR = null;       // 最近一次成功响应
+let SORT_FIELD = "bidpct", SORT_DESC = true;
+let META = null;
+
+function esc(s){ return String(s == null ? "" : s).replace(/[&<>"']/g, c => ({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c])); }
+function toast(t){ const el = $("toast"); el.textContent = t; el.classList.add("on"); clearTimeout(el._t); el._t = setTimeout(()=>el.classList.remove("on"), 1500); }
+function fmtPct(v){ if(v == null) return "—"; const s = (v > 0 ? "+" : ""); return s + Number(v).toFixed(2) + "%"; }
+function fmtAmt(v){ if(v == null) return "—"; const a = Math.abs(v); if(a >= 1e8) return (v/1e8).toFixed(2) + "亿"; if(a >= 1e4) return (v/1e4).toFixed(0) + "万"; return Number(v).toFixed(0); }
+function fmtCap(v){ if(v == null) return "—"; return (v/1e8).toFixed(1) + "亿"; }
+function fmtNum(v, d){ if(v == null) return "—"; return Number(v).toFixed(d == null ? 2 : d); }
+function dirCls(v){ return v == null ? "mut" : (v > 0 ? "up" : (v < 0 ? "dn" : "mut")); }
+
+const SORT_COLS = {
+  "price":{label:"现价"}, "pct":{label:"涨跌幅"}, "bidpct":{label:"竞价涨幅"}, "bidamt":{label:"竞价额"},
+  "bidturn":{label:"竞价换手"}, "vr":{label:"量比"}, "turn":{label:"换手率"}, "amt":{label:"成交额"},
+  "fcap":{label:"流通市值"}
+};
+
+function renderHead(d){
+  if(!d) return;
+  $("hmeta").textContent = "全市场 " + d.universe + " 只 · 快照 " + d.data_time + (d.ts ? "" : "");
+}
+
+function renderParsed(d){
+  const box = $("parsed");
+  let h = "";
+  if(d && d.conds && d.conds.length){
+    h += '<span class="chip info"><b>已识别 ' + d.conds.length + ' 条</b></span>';
+    d.conds.forEach(c => { h += '<span class="chip ok" title="' + esc(c.raw || "") + '">' + esc(c.text) + '</span>'; });
+  }
+  if(d && d.unparsed && d.unparsed.length){
+    d.unparsed.forEach(u => { h += '<span class="chip bad" title="未识别，请改写">? ' + esc(u) + '</span>'; });
+  }
+  if(d && d.pool_date && d.conds && d.conds.some(c => c.text.indexOf("昨日") >= 0 || c.text.indexOf("连板") >= 0 || c.text.indexOf("首板") >= 0)){
+    h += '<span class="chip info">涨停池 ' + esc(d.pool_date) + ' · ' + d.pool_n + ' 只</span>';
+  }
+  box.innerHTML = h;
+}
+
+function renderMsg(d){
+  const m = $("msg");
+  m.className = "msg";
+  m.innerHTML = "";
+  if(!d){ return; }
+  if(d.ok === false){
+    m.className = "msg err";
+    m.textContent = "✕ " + (d.error || "查询失败");
+    if(d.unparsed && d.unparsed.length) m.textContent += "（未识别：" + d.unparsed.join("、") + "）";
+    return;
+  }
+  const ws = (d.warnings || []).slice();
+  if(ws.length){ m.className = "msg warn"; m.textContent = "⚠ " + ws.join("；"); }
+}
+
+function renderTable(d){
+  if(!d || d.ok === false || !d.rows){ $("result").innerHTML = ""; $("bar").style.display = "none"; return; }
+  $("bar").style.display = "flex";
+  $("hit").innerHTML = '命中 <b>' + d.total + '</b> 只 <span class="dim">· 显示前 ' + d.shown + ' 只 · 全市场 ' + d.universe + ' 只 · 耗时 ' + d.elapsed + 's</span>';
+  if(d.total === 0){
+    $("result").innerHTML = '<div class="empty">没有符合条件的股票。<br>可以放宽某个阈值，或检查上面的条件（浅色标签是已识别条件）。</div>';
+    return;
+  }
+  const th = (key, label, num) => {
+    const s = SORT_COLS[key];
+    const arr = (d.sort && d.sort.field === key) ? ('<span class="arr">' + (d.sort.desc ? "▼" : "▲") + '</span>') : "";
+    return '<th class="' + (s ? 'sortable ' : '') + (num ? 'num' : '') + '"' + (s ? ' data-sort="' + key + '"' : '') + '>' + label + arr + '</th>';
+  };
+  let h = '<div class="tablewrap"><table><thead><tr>' +
+    '<th class="num">#</th><th>代码 / 名称</th>' +
+    th("price", "现价", 1) + th("pct", "涨跌幅", 1) + th("bidpct", "竞价涨幅", 1) +
+    th("bidamt", "竞价额", 1) + th("bidturn", "竞价换手", 1) + th("vr", "量比", 1) + th("turn", "换手率", 1) +
+    th("amt", "成交额", 1) + th("fcap", "流通市值", 1) +
+    '<th>行业</th><th>概念</th><th>昨日</th></tr></thead><tbody>';
+  d.rows.forEach((x, i) => {
+    const mkt = /^(6|9)/.test(x.code) ? "sh" : "sz";
+    let bd = "";
+    if(x.y_zt){ bd += '<span class="bdg zt">昨涨停</span>'; if(x.lbc >= 2) bd += '<span class="bdg lb">' + x.lbc + '连板</span>'; }
+    if(x.oneword) bd += '<span class="bdg yz">一字</span>';
+    h += '<tr>' +
+      '<td class="num mut">' + (i + 1) + '</td>' +
+      '<td><a class="code" target="_blank" rel="noopener" href="https://quote.eastmoney.com/' + mkt + x.code + '.html">' + esc(x.code) + '</a><span class="nm">' + esc(x.name) + '</span></td>' +
+      '<td class="num">' + fmtNum(x.price) + '</td>' +
+      '<td class="num ' + dirCls(x.pct) + '">' + fmtPct(x.pct) + '</td>' +
+      '<td class="num ' + dirCls(x.bidpct) + '"><b>' + fmtPct(x.bidpct) + '</b></td>' +
+      '<td class="num">' + fmtAmt(x.bidamt) + '</td>' +
+      '<td class="num">' + fmtNum(x.bidturn) + '%</td>' +
+      '<td class="num">' + fmtNum(x.vr) + '</td>' +
+      '<td class="num">' + fmtNum(x.turn) + '%</td>' +
+      '<td class="num">' + fmtAmt(x.amt) + '</td>' +
+      '<td class="num">' + fmtCap(x.fcap) + '</td>' +
+      '<td class="ind">' + esc(x.ind || "—") + '</td>' +
+      '<td class="cc">' + esc((x.concepts || []).slice(0, 3).join(" / ") || "—") + '</td>' +
+      '<td>' + (bd || '<span class="mut">—</span>') + '</td></tr>';
+  });
+  h += '</tbody></table></div>';
+  $("result").innerHTML = h;
+  $("result").querySelectorAll("th.sortable").forEach(el => {
+    el.onclick = () => {
+      const f = el.dataset.sort;
+      if(SORT_FIELD === f) SORT_DESC = !SORT_DESC; else { SORT_FIELD = f; SORT_DESC = true; }
+      run(LAST_Q, true);
+    };
+  });
+}
+
+async function run(q, keepSort){
+  q = String(q || "").trim();
+  if(!q){ $("q").focus(); return; }
+  $("q").value = q;
+  if(!keepSort){ SORT_FIELD = null; SORT_DESC = true; }
+  LAST_Q = q;
+  $("go").disabled = true; $("go").textContent = "选股中…";
+  try{
+    const body = { q };
+    if(SORT_FIELD){ body.sort = SORT_FIELD; body.desc = SORT_DESC; }
+    const r = await fetch("/api/screener/query", { method:"POST", headers:{ "Content-Type":"application/json" }, body: JSON.stringify(body) });
+    const d = await r.json();
+    if(!d.ok){
+      renderMsg(d); renderParsed(d);
+      $("bar").style.display = "none";
+      $("result").innerHTML = '<div class="empty">' + esc(d.error || "查询失败") + '</div>';
+      return;
+    }
+    CUR = d;
+    SORT_FIELD = d.sort.field; SORT_DESC = d.sort.desc;
+    $("sortsel").value = d.sort.field;
+    if($("sortsel").value !== d.sort.field){ // 排序字段不在下拉里时补一个 option
+      const o = document.createElement("option"); o.value = d.sort.field; o.textContent = d.sort.label; $("sortsel").appendChild(o); $("sortsel").value = d.sort.field;
+    }
+    $("dirbtn").textContent = SORT_DESC ? "↓ 降序" : "↑ 升序";
+    renderHead(d); renderParsed(d); renderMsg(d); renderTable(d);
+  }catch(e){
+    renderMsg({ ok:false, error:"请求失败：" + (e && e.message ? e.message : e) });
+  }finally{
+    $("go").disabled = false; $("go").textContent = "选股";
+  }
+}
+
+function copyCodes(){
+  if(!CUR || !CUR.rows || !CUR.rows.length){ toast("还没有结果"); return; }
+  const txt = CUR.rows.map(x => x.code).join(" ");
+  const done = () => toast("已复制 " + CUR.rows.length + " 个代码");
+  if(navigator.clipboard && navigator.clipboard.writeText){
+    navigator.clipboard.writeText(txt).then(done).catch(() => fallbackCopy(txt, done));
+  } else fallbackCopy(txt, done);
+}
+function fallbackCopy(txt, cb){
+  const ta = document.createElement("textarea");
+  ta.value = txt; ta.style.position = "fixed"; ta.style.opacity = "0";
+  document.body.appendChild(ta); ta.select();
+  try{ document.execCommand("copy"); cb(); }catch(e){ toast("复制失败"); }
+  document.body.removeChild(ta);
+}
+
+function exportCsv(){
+  if(!CUR || !CUR.rows || !CUR.rows.length){ toast("还没有结果"); return; }
+  const head = ["代码","名称","现价","涨跌幅%","竞价涨幅%","竞价额(元)","竞价换手%","量比","换手率%","成交额(元)","流通市值(元)","行业","概念","昨日涨停","连板数"];
+  const lines = [head.join(",")];
+  CUR.rows.forEach(x => {
+    const cells = [x.code, x.name, x.price, x.pct, x.bidpct, x.bidamt == null ? "" : Math.round(x.bidamt), x.bidturn, x.vr, x.turn,
+      x.amt == null ? "" : Math.round(x.amt), x.fcap == null ? "" : Math.round(x.fcap), x.ind, (x.concepts || []).join("/"),
+      x.y_zt ? "是" : "", x.lbc || ""];
+    lines.push(cells.map(v => { const s = v == null ? "" : String(v); return /[",\n]/.test(s) ? ('"' + s.replace(/"/g, '""') + '"') : s; }).join(","));
+  });
+  const blob = new Blob(["\ufeff" + lines.join("\r\n")], { type: "text/csv;charset=utf-8;" });
+  const a = document.createElement("a");
+  a.href = URL.createObjectURL(blob);
+  a.download = "问财选股_" + CUR.q.replace(/[\\/:*?"<>|,，]/g, "_").slice(0, 30) + ".csv";
+  document.body.appendChild(a); a.click();
+  setTimeout(() => { URL.revokeObjectURL(a.href); a.remove(); }, 800);
+  toast("已导出 " + CUR.rows.length + " 条");
+}
+
+function normSortSel(){
+  const v = $("sortsel").value;
+  if(v !== SORT_FIELD){ SORT_FIELD = v; SORT_DESC = true; run(LAST_Q, true); }
+}
+function toggleDir(){
+  SORT_DESC = !SORT_DESC;
+  $("dirbtn").textContent = SORT_DESC ? "↓ 降序" : "↑ 升序";
+  run(LAST_Q, true);
+}
+
+async function init(){
+  try{
+    const r = await fetch("/api/screener/meta");
+    META = await r.json();
+  }catch(e){ META = null; }
+  if(META){
+    if(META.universe) $("hmeta").textContent = "全市场 " + META.universe + " 只 · 快照 " + META.data_time;
+    const box = $("presets");
+    let h = '<span class="lbl">示例：</span>';
+    (META.examples || []).forEach((q, i) => {
+      h += '<span class="pchip" data-q="' + esc(q) + '" title="' + esc(q) + '">' + esc(q) + '</span>';
+    });
+    box.innerHTML = h;
+    box.querySelectorAll(".pchip").forEach(el => { el.onclick = () => run(el.dataset.q); });
+
+    let hb = "";
+    (META.fields || []).forEach(g => {
+      hb += '<div class="fgrid"><div class="g">' + esc(g.group) + '</div><div class="it">' + g.items.map(x => '<span>' + esc(x) + '</span>').join("") + '</div></div>';
+    });
+    hb += '<div class="hnote">比较符号：' + esc(META.operators || "") + '<br>' +
+          (META.rules || []).map(x => "· " + esc(x)).join("<br>") + '</div>';
+    $("helpbody").innerHTML = hb;
+  }
+  $("q").addEventListener("keydown", e => { if(e.key === "Enter"){ e.preventDefault(); run($("q").value); } });
+  $("go").onclick = () => run($("q").value);
+  $("sortsel").onchange = normSortSel;
+  $("dirbtn").onclick = toggleDir;
+  $("copybtn").onclick = copyCodes;
+  $("csvbtn").onclick = exportCsv;
+  $("q").focus();
+}
+init();
+</script>
+</body>
+</html>
