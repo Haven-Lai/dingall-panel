@@ -10,12 +10,13 @@
 import os
 import re
 import json
+import math
 import time
 import threading
 import urllib.request
 import urllib.parse
 from concurrent.futures import ThreadPoolExecutor
-from datetime import datetime
+from datetime import datetime, timedelta
 
 BASE_DIR = os.path.dirname(os.path.abspath(__file__))
 RUNTIME_DIR = os.path.join(BASE_DIR, ".runtime")
@@ -1176,3 +1177,383 @@ def score_text(text):
     except Exception as e:
         return {"ok": False, "error": "%s: %s" % (type(e).__name__, str(e)[:200])}
     return {"ok": True, "codes": codes, "unresolved": unresolved, "state": state_payload()}
+
+
+# ============================================================
+# 竞价分析系统（9:15–9:30 集合竞价数据选股，锁定后开盘不重选）
+#   - 9:29:30 起在"竞价时段"用实时快照锁定（那一刻 f5/f6/f10 就是竞价量/额/量比）
+#   - 9:30 后若当天还没锁过：用东财竞价字段回填（f615 竞价涨幅 / f616 竞价额 / f617 竞价量
+#     / f620 竞价换手 / f17 开盘价），同样只吃竞价数据，不拿盘中累计成交额算分
+#   - 结果写入 .runtime/analysis_lock.json，按日期固定：任何设备/刷新都返回同一份，不再重选
+# ============================================================
+ANALYSIS_FILE = os.path.join(RUNTIME_DIR, "analysis_lock.json")
+_AN_LOCK = threading.Lock()
+_AN_UT = "bd1d9ddb04089700cf9c27f6f7426281"
+_AN_FIELDS = ("f2,f3,f5,f6,f10,f12,f14,f17,f18,f20,f21,f22,f100,f102,f103,"
+              "f615,f616,f617,f620")
+_AN_CLIST = ("https://push2dycalc.eastmoney.com/api/qt/clist/get?fs=m:1+t:2,m:0+t:6,m:0+t:80"
+             "&fltt=2&invt=2&fields=%s&fid=f615&po=1&pn=1&pz=100&np=1&ut=%s" % (_AN_FIELDS, _AN_UT))
+_AN_READY_FROM = 9 * 60 + 25 + 10 / 60.0   # 9:25:10 竞价撮合数据就绪
+_AN_LOCK_AT = 9 * 60 + 29.5                # 9:29:30 自动锁定
+
+
+def _an_hm(now):
+    return now.hour * 60 + now.minute + now.second / 60.0 + now.microsecond / 60000000.0
+
+
+def _an_phase(now):
+    m = _an_hm(now)
+    if m < 9 * 60 + 15:
+        return "PRE"
+    if m < _AN_READY_FROM:
+        return "AUCTION"
+    if m < 9 * 60 + 30:
+        return "READY"
+    return "OPEN"
+
+
+def _an_num(v):
+    try:
+        if v is None or v == "" or v == "-":
+            return None
+        x = float(v)
+        return x if math.isfinite(x) else None
+    except Exception:
+        return None
+
+
+def _an_clamp01(x):
+    return 0.0 if not math.isfinite(x) else max(0.0, min(1.0, x))
+
+
+def _an_cap_score(fcap):
+    if not fcap or fcap <= 0:
+        return 0.3
+    v = fcap / 1e8
+    if v < 50:
+        return 1.0
+    if v < 100:
+        return 0.8
+    if v < 200:
+        return 0.55
+    return 0.3
+
+
+def _an_amt_score(amount):
+    if not amount or amount <= 0:
+        return 0.0
+    return _an_clamp01((math.log10(amount) - 6) / 3.0)
+
+
+def _an_bid_tier(b):
+    if b >= 7:
+        return 1.0
+    if b >= 5:
+        return 0.85
+    if b >= 3:
+        return 0.65
+    if b >= 1:
+        return 0.45
+    if b >= 0:
+        return 0.25
+    return 0.1
+
+
+def _an_score(x, right=False):
+    """与页面一致的 5 维评分: 竞价涨幅30 竞价换手25 量比15 竞价额15 流通市值15"""
+    s_bid = _an_bid_tier(x["bidChg"]) if right else _an_clamp01(x["bidChg"] / 7.0)
+    s_turn = _an_clamp01(x["turnover"] / 3.0)
+    s_vr = _an_clamp01(x["vr"] / 10.0)
+    s_amt = _an_amt_score(x["amount"])
+    s_cap = _an_cap_score(x["fcap"])
+    return 100.0 * (0.30 * s_bid + 0.25 * s_turn + 0.15 * s_vr + 0.15 * s_amt + 0.15 * s_cap)
+
+
+def _an_is_trading_day(today_str):
+    t8 = today_str.replace("-", "")
+    try:
+        if today_str in (trade_dates(15) or []):
+            return True
+    except Exception:
+        pass
+    # 9:25–9:30 指数当日 K 线可能还没生成：用指数快照的行情时间戳兜底
+    try:
+        raw = http_get("http://qt.gtimg.cn/q=sh000001", "http://gu.qq.com/", "gbk", timeout=5, retries=1)
+        if '="' in raw:
+            body = raw.split('="', 1)[1].rsplit('"', 1)[0]
+            f = body.split("~")
+            ts = f[30] if len(f) > 30 else ""
+            if len(ts) >= 8 and ts[:8] == t8:
+                return True
+    except Exception:
+        pass
+    return False
+
+
+def _an_yest_zt(today_str):
+    """上一交易日涨停池代码集合（剔除昨日涨停）。回退最近 6 个工作日。"""
+    base = datetime.strptime(today_str, "%Y-%m-%d")
+    tried = 0
+    i = 1
+    while tried < 6 and i < 15:
+        d = base - timedelta(days=i)
+        i += 1
+        if d.weekday() >= 5:
+            continue
+        tried += 1
+        ds = d.strftime("%Y%m%d")
+        try:
+            pool = em_pool(ds, "zt") or []
+        except Exception:
+            pool = []
+        if pool:
+            codes = set()
+            for it in pool:
+                c = str(it.get("c") or it.get("code") or "")
+                if c:
+                    codes.add(c[-6:] if len(c) > 6 else c)
+            if codes:
+                return codes, ds
+    return set(), ""
+
+
+def _an_avg5_vol(code, today_str):
+    """前 5 个交易日日均成交量（手），腾讯日K，不含今日。"""
+    def _load():
+        try:
+            rows = tx_kline(tx_code(code), 12) or []
+        except Exception:
+            return None
+        vols = []
+        for r in rows:
+            try:
+                if len(r) > 5 and str(r[0]) < today_str:
+                    v = float(r[5])
+                    if v > 0:
+                        vols.append(v)
+            except Exception:
+                continue
+        vols = vols[-5:]
+        return (sum(vols) / len(vols)) if vols else None
+    return _cached(("an_avg5vol", code, today_str), 1800, _load)
+
+
+def _an_fetch_rows():
+    d = json.loads(http_get(_AN_CLIST, timeout=9, retries=3))
+    rows = ((d.get("data") or {}).get("diff")) or []
+    if not rows:
+        raise RuntimeError("东财竞价快照为空")
+    return rows
+
+
+def _an_item(s, live, vr_map=None, today_str=""):
+    """把一行东财数据转成打分子项。live=True: 9:25–9:30 快照(f5/f6/f10 即竞价值)；
+    live=False: 盘后用竞价字段回填(f616/f617/f620/f17)，不碰盘中累计字段。"""
+    code = str(s.get("f12") or "")
+    name = str(s.get("f14") or "")
+    bid = _an_num(s.get("f615"))
+    if bid is None:
+        bid = _an_num(s.get("f3"))
+    real = _an_num(s.get("f3"))
+    fcap_raw = _an_num(s.get("f21"))
+    if live:
+        price = _an_num(s.get("f2"))
+        vol = _an_num(s.get("f5"))
+        amount = _an_num(s.get("f6"))
+        vr = _an_num(s.get("f10")) or 0.0
+        fcap = fcap_raw
+        turnover = _an_num(s.get("f620"))
+        if turnover is None and vol and price and fcap and fcap > 0:
+            turnover = vol * 100 * price / fcap * 100
+    else:
+        price = _an_num(s.get("f17"))
+        if not price or price <= 0:
+            price = _an_num(s.get("f2"))
+        vol = _an_num(s.get("f617"))
+        amount = _an_num(s.get("f616"))
+        turnover = _an_num(s.get("f620"))
+        px_now = _an_num(s.get("f2"))
+        fcap = fcap_raw
+        if fcap_raw and px_now and px_now > 0 and price and price > 0:
+            fcap = fcap_raw * price / px_now   # 流通市值按开盘价折算（f21 是现价口径）
+        if turnover is None and vol and price and fcap and fcap > 0:
+            turnover = vol * 100 * price / fcap * 100
+        a5 = (vr_map or {}).get(code)
+        # 竞价量比 ≈ 竞价量 / (5日均量/240) = 竞价量折算成 1 分钟的倍数
+        vr = (vol * 240.0 / a5) if (vol and a5 and a5 > 0) else 0.0
+    if bid is None or price is None or vol is None or amount is None or turnover is None or fcap is None:
+        return None
+    return {
+        "code": code, "name": name, "bidChg": bid, "real": real if real is not None else bid,
+        "price": price, "vol": vol, "amount": amount, "fcap": fcap,
+        "turnover": turnover, "vr": vr, "speed": _an_num(s.get("f22")) or 0.0,
+        "industry": s.get("f100") or "-", "province": s.get("f102") or "-",
+        "concept": s.get("f103") or "-",
+    }
+
+
+def _an_eligible(x, yest):
+    if not x or not x["code"] or not x["name"]:
+        return False
+    if "ST" in x["name"]:
+        return False
+    if not (x["bidChg"] > 0):
+        return False
+    if not (x["vol"] > 0 and x["amount"] > 0):
+        return False
+    if x["code"] in yest:
+        return False
+    return True
+
+
+def _an_build_record(today_str, now, live):
+    rows = _an_fetch_rows()
+    yest, yest_date = _an_yest_zt(today_str)
+    vr_map = {}
+    if not live:
+        codes = [str(r.get("f12") or "") for r in rows]
+        codes = [c for c in codes if c]
+        try:
+            with ThreadPoolExecutor(max_workers=8) as ex:
+                for c, v in zip(codes, ex.map(lambda c: _an_avg5_vol(c, today_str), codes)):
+                    vr_map[c] = v
+        except Exception:
+            vr_map = {}
+    left_all, right_all = [], []
+    for s in rows:
+        x = _an_item(s, live, vr_map, today_str)
+        if not _an_eligible(x, yest):
+            continue
+        if x["bidChg"] < 7.0:
+            left = dict(x)
+            left["score"] = round(_an_score(x, right=False), 2)
+            left_all.append(left)
+        if x["bidChg"] < 9.5:
+            right = dict(x)
+            right["score"] = round(_an_score(x, right=True), 2)
+            right_all.append(right)
+    left_all.sort(key=lambda a: (-a["score"], -a["amount"]))
+    right_all.sort(key=lambda a: (-a["score"], -a["amount"]))
+    # 左侧卡片用左侧模型分数，前 3
+    left_list = [dict(x) for x in left_all[:3]]
+    def _clean(a):
+        return {k: a.get(k) for k in ("code", "name", "bidChg", "real", "price", "vol", "amount",
+                                      "fcap", "turnover", "vr", "speed", "industry", "province",
+                                      "concept", "score")}
+    return {
+        "date": today_str,
+        "locked_at": now.strftime("%H:%M:%S"),
+        "ts": time.time(),
+        "source": "live_925" if live else "auction_fields",
+        "basis": ("9:25–9:30 竞价快照（竞价量/额/量比）" if live
+                  else "竞价字段回填（竞价涨幅/竞价额/竞价量/竞价换手/开盘价，量比按5日均量折算）"),
+        "yest_zt_date": yest_date,
+        "yest_zt_n": len(yest),
+        "cand_count": len(rows),
+        "left": {"list": [_clean(x) for x in left_list], "count": len(left_all)},
+        "right": {"list": [_clean(x) for x in right_all], "count": len(right_all)},
+    }
+
+
+def _an_load():
+    try:
+        with open(ANALYSIS_FILE, "r", encoding="utf-8") as f:
+            return json.load(f)
+    except Exception:
+        return None
+
+
+def _an_save(rec):
+    try:
+        os.makedirs(RUNTIME_DIR, exist_ok=True)
+        tmp = ANALYSIS_FILE + ".tmp"
+        with open(tmp, "w", encoding="utf-8") as f:
+            json.dump(rec, f, ensure_ascii=False)
+        os.replace(tmp, ANALYSIS_FILE)
+    except Exception:
+        pass
+
+
+def _an_payload(rec, now, extra=None):
+    ph = _an_phase(now)
+    out = dict(rec)
+    out.update({
+        "locked": True,
+        "phase": ph,
+        "server_time": now.strftime("%H:%M:%S"),
+        "can_relock": ph == "READY",
+    })
+    if extra:
+        out.update(extra)
+    return out
+
+
+def analysis_state():
+    """竞价分析系统状态：返回当天已锁定的竞价选股结果；未锁时按阶段处理。
+    关键：已经锁定后，任何时段/刷新/换设备都只返回同一份记录，绝不重选、绝不用盘中数据重算。"""
+    now = datetime.now()
+    today = now.strftime("%Y-%m-%d")
+    ph = _an_phase(now)
+    rec = _an_load()
+    if rec and rec.get("date") == today:
+        return _an_payload(rec, now)
+    if ph in ("PRE", "AUCTION"):
+        return {"locked": False, "phase": ph, "date": today,
+                "server_time": now.strftime("%H:%M:%S"),
+                "reason": "9:25:10 集合竞价撮合完成后才有竞价量能数据"}
+    if not _an_is_trading_day(today):
+        return {"locked": False, "phase": ph, "date": today,
+                "server_time": now.strftime("%H:%M:%S"), "error": "今日非交易日，无竞价数据"}
+    with _AN_LOCK:
+        rec = _an_load()
+        if rec and rec.get("date") == today:
+            return _an_payload(rec, now)
+        if ph == "READY":
+            if _an_hm(now) < _AN_LOCK_AT:
+                return {"locked": False, "phase": ph, "date": today,
+                        "server_time": now.strftime("%H:%M:%S"),
+                        "reason": "竞价数据已就绪，将于 09:29:30 自动锁定"}
+            try:
+                rec = _an_build_record(today, now, live=True)
+            except Exception as e:
+                return {"locked": False, "phase": ph, "date": today,
+                        "server_time": now.strftime("%H:%M:%S"),
+                        "error": "锁定失败: %s: %s" % (type(e).__name__, str(e)[:120])}
+            _an_save(rec)
+            return _an_payload(rec, now)
+        # OPEN 且当日未锁：用竞价字段回填（纯竞价口径，不用盘中累计量额）
+        try:
+            rec = _an_build_record(today, now, live=False)
+        except Exception as e:
+            return {"locked": False, "phase": ph, "date": today,
+                    "server_time": now.strftime("%H:%M:%S"),
+                    "error": "竞价数据回填失败: %s: %s" % (type(e).__name__, str(e)[:120])}
+        _an_save(rec)
+        return _an_payload(rec, now)
+
+
+def analysis_lock():
+    """手动重新锁定（仅 9:25:10–9:30 有效）。9:30 后固定返回已锁定结果，不再重选。"""
+    now = datetime.now()
+    today = now.strftime("%Y-%m-%d")
+    ph = _an_phase(now)
+    if ph not in ("READY",):
+        out = analysis_state()
+        if out.get("locked"):
+            out["refused"] = True
+            out["note"] = "9:30 已开盘，锁定结果固定，不再重新选股（仅刷新实时涨幅）"
+        elif ph in ("PRE", "AUCTION"):
+            out["error"] = "9:25:10 竞价撮合完成后才能锁定"
+        return out
+    if not _an_is_trading_day(today):
+        return {"locked": False, "phase": ph, "date": today,
+                "server_time": now.strftime("%H:%M:%S"), "error": "今日非交易日，无竞价数据"}
+    with _AN_LOCK:
+        try:
+            rec = _an_build_record(today, now, live=True)
+        except Exception as e:
+            return {"locked": False, "phase": ph, "date": today,
+                    "server_time": now.strftime("%H:%M:%S"),
+                    "error": "锁定失败: %s: %s" % (type(e).__name__, str(e)[:120])}
+        _an_save(rec)
+        return _an_payload(rec, now, {"relocked": True})

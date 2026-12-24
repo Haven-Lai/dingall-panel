@@ -209,7 +209,7 @@ connect-src 'self' https://push2dycalc.eastmoney.com https://push2ex.eastmoney.c
                 </div>
                 <div class="footnote">
                     <i class="fa fa-bullhorn"></i> 评分 = 竞价涨幅 30% · 竞价换手 25% · 量比 15% · 竞价成交额 15% · 流通市值 15%（满分 100）<br>
-                    数据源：东方财富 沪深主板+创业板 竞价涨幅前 100 ｜ 9:25 撮合后量能数据才有效，9:29:30 自动锁定
+                    数据源：东方财富 沪深主板+创业板 竞价涨幅前 100 ｜ 9:25 撮合后量能数据才有效，9:29:30 自动锁定；锁定后按日期固定，开盘后不再重选
                 </div>
             </div>
         </div>
@@ -252,7 +252,7 @@ connect-src 'self' https://push2dycalc.eastmoney.com https://push2ex.eastmoney.c
                     </div>
                 </div>
                 <div class="footnote">
-                    <i class="fa fa-bullhorn"></i> 9:29:30 自动锁定选股 ｜ 开盘后每 10 秒自动 + 手动刷新实时涨幅 ｜ 实时涨幅＜竞价涨幅自动标绿 ｜ 点击股票代码联动软件<br>
+                    <i class="fa fa-bullhorn"></i> 9:29:30 自动锁定选股后固定不再重选 ｜ 开盘后每 10 秒自动 + 手动刷新实时涨幅 ｜ 实时涨幅＜竞价涨幅自动标绿 ｜ 点击股票代码联动软件<br>
                     评分 = 竞价涨幅 30% · 竞价换手 25% · 量比 15% · 竞价成交额 15% · 流通市值 15%（满分 100）
                 </div>
             </div>
@@ -261,217 +261,69 @@ connect-src 'self' https://push2dycalc.eastmoney.com https://push2ex.eastmoney.c
 </div>
 
 <script>
-// ===================== 全局配置 =====================
-const UT = 'c92c50e6b0fab2c17cd5e276e9a79c42';
-const STOCK_API = 'https://push2dycalc.eastmoney.com/api/qt/clist/get?fs=m:1+t:2,m:0+t:6,m:0+t:80&fltt=2&invt=2&fields=f2,f3,f4,f5,f6,f10,f12,f14,f17,f18,f20,f21,f22,f100,f102,f103,f615&fid=f3&po=1&pn=1&pz=100&np=1&ut=' + UT;
-const ULIST_API = 'https://push2.eastmoney.com/api/qt/ulist.np/get?fltt=2&invt=2&fields=f2,f3,f12,f14,f22&ut=' + UT + '&secids=';
-const ZT_POOL_API = 'https://push2ex.eastmoney.com/getTopicZTPool?ut=7eea3edcaed734bea9cbfc24409ed989&dpt=wz.ztzt&Pageindex=0&pagesize=300&sort=fbt:asc&date=';
-
-const LOCK_AT = 9 * 60 + 29.5;      // 9:29:30 自动锁定
-const READY_FROM = 9 * 60 + 25 + 10 / 60; // 9:25:10 撮合数据就绪
-const OPEN_AT = 9 * 60 + 30;        // 9:30 开盘
+// ===================== 竞价分析系统 · 服务端锁定版 =====================
+// 选股在服务端完成：9:25:10 竞价数据就绪、9:29:30 自动锁定；9:30 后若未锁则用东财"竞价字段"回填。
+// 锁定结果按日期固化在服务端（.runtime/analysis_lock.json），任何刷新/换设备都拿同一份，绝不用盘中实时数据重选。
+// 前端只做三件事：拉取已锁定的选股结果、渲染、刷新"实时涨幅"列（不改排序、不改分数）。
+const ULIST_API = 'https://push2.eastmoney.com/api/qt/ulist.np/get?fltt=2&invt=2&fields=f2,f3,f12,f14,f22&ut=c92c50e6b0fab2c17cd5e276e9a79c42&secids=';
+const STATE_API = '/api/auction/analysis/state';
+const LOCK_API = '/api/auction/analysis/lock';
+const READY_FROM = 9 * 60 + 25 + 10 / 60;   // 9:25:10 竞价撮合数据就绪
+const LOCK_AT = 9 * 60 + 29.5;              // 9:29:30 自动锁定
+const OPEN_AT = 9 * 60 + 30;                // 9:30 开盘后不再选股
 
 const state = {
-    yestZT: null,        // Set<code> 昨日涨停
-    yestZTDate: '',
-    yestZTFailed: false,
-    lockedLeft: null,
-    lockedRight: null,
-    showCount: 5,
-    linkMode: 'tdx'
+    left: null, right: null,
+    showCount: 5, linkMode: 'tdx',
+    locked: false, lockedAt: '', source: '', phase: '',
+    ztDate: '', ztN: 0, yestPoolDate: '', candCount: 0
 };
-let locking = false;
-let refreshing = false;
-let lastAutoRefresh = 0;
-let lastLockAttempt = 0;
+let refreshing = false, polling = false, lastAuto = 0, lastStateTry = 0, toastOnce = false;
 
-// ===================== 时间工具（北京时间） =====================
+// ===================== 时间（北京时间） =====================
 function bjNow() {
     const now = new Date();
     return new Date(now.getTime() + (now.getTimezoneOffset() + 480) * 60000);
 }
-function bjHM() { const t = bjNow(); return t.getHours() * 60 + t.getMinutes() + t.getSeconds() / 60; }
 function pad2(n) { return String(n).padStart(2, '0'); }
-function fmtHM(d) { return pad2(d.getHours()) + ':' + pad2(d.getMinutes()) + ':' + pad2(d.getSeconds()); }
+function bjHM() { const t = bjNow(); return t.getHours() * 60 + t.getMinutes() + t.getSeconds() / 60; }
 function phase() {
     const m = bjHM();
-    if (m < 9 * 60 + 15) return 'PRE';        // 竞价前
-    if (m < READY_FROM) return 'AUCTION';     // 9:15-9:25:10 竞价中，量能字段未就绪
-    if (m < OPEN_AT) return 'READY';          // 9:25:10-9:30 竞价数据就绪，可锁定
-    return 'OPEN';                            // 已开盘
+    if (m < 9 * 60 + 15) return 'PRE';
+    if (m < READY_FROM) return 'AUCTION';
+    if (m < OPEN_AT) return 'READY';
+    return 'OPEN';
+}
+function phaseName() {
+    const p = phase();
+    if (p === 'PRE') return '竞价前（9:15 开始）';
+    if (p === 'AUCTION') return '集合竞价中（9:15–9:25）';
+    if (p === 'READY') return '竞价数据已就绪（9:25:10–9:30）';
+    return '已开盘（不选股，仅刷新实时涨幅）';
 }
 
 // ===================== 通用工具 =====================
-function N(v) { return (typeof v === 'number' && isFinite(v)) ? v : NaN; }
-function clamp01(x) { return isFinite(x) ? Math.min(Math.max(x, 0), 1) : 0; }
-function fx(v, d) { return isFinite(v) ? v.toFixed(d) : '-'; }
-function yi(v) { return isFinite(v) ? (v / 1e8) : NaN; }
+function esc(s) {
+    return String(s == null ? '' : s).replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+}
+function fx(v, d) { return (typeof v === 'number' && isFinite(v)) ? v.toFixed(d) : '-'; }
+function yi(v) { return (typeof v === 'number' && isFinite(v)) ? v / 1e8 : NaN; }
 function showToast(msg, type) {
     const old = document.querySelector('.toast-msg'); if (old) old.remove();
     const div = document.createElement('div');
     div.className = 'toast-msg';
-    div.innerHTML = '<i class="fa fa-' + (type === 'success' ? 'check-circle' : 'info-circle') + '"></i> ' + msg;
+    div.innerHTML = '<i class="fa fa-' + (type === 'success' ? 'check-circle' : 'info-circle') + '"></i> ' + esc(msg);
     document.body.appendChild(div);
     setTimeout(() => div.remove(), 2500);
 }
 
-// ===================== 昨日涨停池（剔除昨日涨停板） =====================
-function candidateDates(n) {
-    const base = bjNow(); const arr = [];
-    for (let i = 1; i <= n && arr.length < 8; i++) {
-        const d = new Date(base.getFullYear(), base.getMonth(), base.getDate() - i);
-        const wd = d.getDay();
-        if (wd === 0 || wd === 6) continue;
-        arr.push('' + d.getFullYear() + pad2(d.getMonth() + 1) + pad2(d.getDate()));
-    }
-    return arr;
-}
-async function loadYestZT(force) {
-    if (state.yestZT && !state.yestZTFailed && !force) return state.yestZT;
-    for (const ds of candidateDates(10)) {
-        try {
-            const res = await fetch(ZT_POOL_API + ds);
-            const j = await res.json();
-            const pool = j && j.data && j.data.pool;
-            if (pool && pool.length) {
-                state.yestZT = new Set(pool.map(p => String(p.c)));
-                state.yestZTDate = ds;
-                state.yestZTFailed = false;
-                return state.yestZT;
-            }
-        } catch (e) { /* 继续试更早的日期 */ }
-    }
-    state.yestZT = new Set();
-    state.yestZTDate = '';
-    state.yestZTFailed = true;
-    return state.yestZT;
-}
-
-// ===================== 行情字段归一化 =====================
-function enrich(s) {
-    const price = N(s.f2), pre = N(s.f18), real = N(s.f3), bidRaw = N(s.f615);
-    const vol = N(s.f5);                         // 手（锁定时刻=竞价成交量）
-    const fcap = N(s.f21);                       // 流通市值（元）
-    const amount = isFinite(N(s.f6)) ? N(s.f6) : ((isFinite(vol) && isFinite(price)) ? vol * 100 * price : NaN);
-    const bidChg = isFinite(bidRaw) ? bidRaw : real;
-    // 竞价换手率 = 竞价成交股数 / 流通股数 ×100；锁定时刻 f5 即竞价量
-    const turnover = (isFinite(vol) && isFinite(price) && isFinite(fcap) && fcap > 0) ? vol * 100 * price / fcap * 100 : NaN;
-    const vr = N(s.f10);                         // 量比（锁定时刻=竞价量比）
-    const speed = isFinite(N(s.f22)) ? N(s.f22) : 0;
-    return {
-        code: s.f12, name: s.f14 || '', bidChg: bidChg, real: real,
-        price: price, pre: pre, vol: vol, amount: amount, fcap: fcap,
-        turnover: turnover, vr: vr, speed: speed,
-        industry: s.f100 || '-', province: s.f102 || '-', concept: s.f103 || '-'
-    };
-}
-
-function eligible(x) {
-    if (!x.code || !x.name) return false;
-    if (x.name.indexOf('ST') >= 0) return false;          // ST / *ST
-    if (!isFinite(x.bidChg) || x.bidChg <= 0) return false; // 竞价必须红盘
-    if (!(x.vol > 0) || !(x.amount > 0)) return false;      // 停牌 / 无竞价成交
-    if (state.yestZT && state.yestZT.has(x.code)) return false; // 昨日涨停
-    return true;
-}
-
-// ===================== 评分模型 =====================
-function capScore(fcap) {
-    if (!isFinite(fcap) || fcap <= 0) return 0.3;
-    const v = fcap / 1e8;
-    if (v < 50) return 1.0;
-    if (v < 100) return 0.8;
-    if (v < 200) return 0.55;
-    return 0.3;
-}
-function amtScore(amount) { return clamp01((Math.log10(amount) - 6) / 3); } // 100万→0, 1亿→0.667, 10亿→1
-
-// 左侧：竞价涨幅 <7%，越接近 7% 越强（线性）
-function scoreLeft(x) {
-    const sBid = clamp01(x.bidChg / 7);
-    const sTurn = clamp01(x.turnover / 3);      // 竞价换手 3% 满分
-    const sVr = clamp01(x.vr / 10);             // 竞价量比 10 倍满分
-    const sAmt = amtScore(x.amount);
-    const sCap = capScore(x.fcap);
-    return { score: 100 * (0.30 * sBid + 0.25 * sTurn + 0.15 * sVr + 0.15 * sAmt + 0.15 * sCap),
-             parts: { sBid: sBid, sTurn: sTurn, sVr: sVr, sAmt: sAmt, sCap: sCap } };
-}
-// 右侧：竞价涨幅 <9.5%，分档加分
-function bidTier(b) {
-    if (b >= 7) return 1.0;
-    if (b >= 5) return 0.85;
-    if (b >= 3) return 0.65;
-    if (b >= 1) return 0.45;
-    if (b >= 0) return 0.25;
-    return 0.1;
-}
-function scoreRight(x) {
-    const sBid = bidTier(x.bidChg);
-    const sTurn = clamp01(x.turnover / 3);
-    const sVr = clamp01(x.vr / 10);
-    const sAmt = amtScore(x.amount);
-    const sCap = capScore(x.fcap);
-    return { score: 100 * (0.30 * sBid + 0.25 * sTurn + 0.15 * sVr + 0.15 * sAmt + 0.15 * sCap),
-             parts: { sBid: sBid, sTurn: sTurn, sVr: sVr, sAmt: sAmt, sCap: sCap } };
-}
-
-// ===================== 数据抓取 =====================
-async function fetchSnapshot() {
-    const res = await fetch(STOCK_API);
-    const json = await res.json();
-    if (!json || json.rc !== 0 || !json.data || !json.data.diff) throw new Error('数据异常');
-    return json.data.diff;
-}
-
-async function lockAll(reason) {
-    if (locking) return;
-    const ph = phase();
-    if (ph === 'PRE' || ph === 'AUCTION') {
-        showToast('9:25 撮合完成后才有竞价量能数据，请稍候');
-        return;
-    }
-    locking = true;
-    try {
-        const [diff] = await Promise.all([fetchSnapshot(), loadYestZT(false)]);
-        const all = diff.map(enrich);
-        const late = (ph === 'OPEN');
-
-        const leftArr = all
-            .filter(x => eligible(x) && x.bidChg < 7)
-            .map(x => { const r = scoreLeft(x); x.score = r.score; x.parts = r.parts; return x; })
-            .sort((a, b) => (b.score - a.score) || (b.amount - a.amount));
-
-        const rightArr = all
-            .filter(x => eligible(x) && x.bidChg < 9.5)
-            .map(x => { const r = scoreRight(x); x.score = r.score; x.parts = r.parts; return x; })
-            .sort((a, b) => (b.score - a.score) || (b.amount - a.amount));
-
-        const lt = fmtHM(bjNow());
-        state.lockedLeft = { list: leftArr.slice(0, 3), count: leftArr.length, time: lt, late: late };
-        state.lockedRight = { list: rightArr, count: rightArr.length, time: lt, late: late };
-
-        renderLeft();
-        renderRight();
-        updateStatus();
-        showToast('✅ 已锁定 ' + lt + ' 竞价快照', 'success');
-    } catch (e) {
-        const msg = '<div class="empty-state">获取失败：' + (e && e.message ? e.message : e) +
-            '<br><button onclick="lockAll(\'retry\')" class="tdx-export-btn" style="margin:12px auto 0">重试</button></div>';
-        const la = document.getElementById('top3CardsArea'); if (la && !state.lockedLeft) la.innerHTML = msg;
-        const ra = document.getElementById('top10TableArea'); if (ra && !state.lockedRight) ra.innerHTML = msg;
-    } finally {
-        locking = false;
-        updateButtonStates();
-    }
-}
-
-// ===================== 渲染：左侧卡片 =====================
+// ===================== 渲染：左侧前三卡片 =====================
 function renderLeft() {
-    const container = document.getElementById('top3CardsArea');
-    if (!container) return;
-    const lock = state.lockedLeft;
-    if (!lock || !lock.list.length) {
-        container.innerHTML = '<div class="empty-state"><i class="fa fa-warning"></i> 暂无符合条件股票</div>';
+    const wrap = document.getElementById('top3CardsArea');
+    if (!wrap) return;
+    const lock = state.left;
+    if (!lock || !lock.list || !lock.list.length) {
+        wrap.innerHTML = '<div class="empty-state"><i class="fa fa-warning"></i> 今日暂无符合条件股票</div>';
         return;
     }
     const medals = ['🥇 第1名', '🥈 第2名', '🥉 第3名'];
@@ -481,10 +333,10 @@ function renderLeft() {
         const cls = item.bidChg > 0 ? 'up' : 'down';
         const tdxLink = 'http://www.treeid/code_' + item.code;
         html += `
-        <div class="stock-card" onclick="window.open('${tdxLink}')">
+        <div class="stock-card" onclick="window.open('${esc(tdxLink)}')">
             <div class="card-rank">${medals[idx]}</div>
-            <div class="stock-name">${item.name}</div>
-            <div class="stock-code">${item.code} · ${item.industry}</div>
+            <div class="stock-name">${esc(item.name)}</div>
+            <div class="stock-code">${esc(item.code)} · ${esc(item.industry)}</div>
             <div class="prob-section">
                 <span class="prob-value">${fx(item.score, 1)}</span><span class="prob-label">分 · 竞价评分</span>
             </div>
@@ -499,15 +351,15 @@ function renderLeft() {
             </div>
         </div>`;
     });
-    container.innerHTML = html;
+    wrap.innerHTML = html;
 }
 
-// ===================== 渲染：右侧表格 =====================
+// ===================== 渲染：右侧表格（排序固定，不重排） =====================
 function renderRight() {
     const wrap = document.getElementById('top10TableArea');
-    const lock = state.lockedRight;
-    if (!lock || !lock.list.length) {
-        wrap.innerHTML = '<div class="empty-state">暂无符合条件股票</div>';
+    const lock = state.right;
+    if (!lock || !lock.list || !lock.list.length) {
+        wrap.innerHTML = '<div class="empty-state">今日暂无符合条件股票</div>';
         return;
     }
     const list = lock.list.slice(0, state.showCount);
@@ -522,8 +374,8 @@ function renderRight() {
         const s2 = item.real > 0 ? '+' : '';
         html += `<tr>
         <td class="rank-col">${idx + 1}</td>
-        <td class="code-click" onclick="linkToSoftware('${item.code}')">${item.code}</td>
-        <td>${item.name}</td>
+        <td class="code-click" onclick="linkToSoftware('${esc(item.code)}')">${esc(item.code)}</td>
+        <td>${esc(item.name)}</td>
         <td class="${bcls}">${s1}${fx(item.bidChg, 2)}%</td>
         <td class="${rcls}">${s2}${fx(item.real, 2)}%</td>
         <td>${fx(item.speed, 2)}</td>
@@ -532,94 +384,170 @@ function renderRight() {
         <td>${fx(yi(item.amount), 2)}</td>
         <td>${fx(yi(item.fcap), 1)}</td>
         <td class="up"><b>${fx(item.score, 1)}</b></td>
-        <td>${item.industry}</td>
-        <td style="max-width:200px;white-space:pre-wrap;text-align:left">${item.concept}</td>
+        <td>${esc(item.industry)}</td>
+        <td style="max-width:200px;white-space:pre-wrap;text-align:left">${esc(item.concept)}</td>
         </tr>`;
     });
     html += '</tbody></table>';
     wrap.innerHTML = html;
 }
 
-// ===================== 状态栏 / 加载提示 =====================
+// ===================== 状态栏 =====================
+function srcLabel() {
+    return state.source === 'auction_fields'
+        ? '竞价字段回填（竞价涨幅/竞价额/竞价量/竞价换手/开盘价 · 量比按5日均量折算）'
+        : '9:25–9:30 竞价快照（竞价量/竞价额/竞价量比）';
+}
 function updateStatus() {
     const sl = document.getElementById('statusLeft');
     const sr = document.getElementById('statusRight');
-    const ztNote = state.yestZTFailed
-        ? '<span class="warn">⚠ 昨日涨停池获取失败，本次未剔除昨日涨停</span>'
-        : (state.yestZTDate ? '昨日涨停(' + state.yestZTDate + ')已剔除 ' + state.yestZT.size + ' 只' : '');
-    const lateNote = (state.lockedLeft && state.lockedLeft.late)
-        ? '<br><span class="warn">⚠ 已开盘后才加载：成交量/额/换手/量比为当日累计值（非纯竞价量），评分仅供参考；竞价涨幅为真实竞价涨幅</span>'
-        : '';
+    if (!state.locked) {
+        const t = '尚未锁定 · 当前阶段：' + phaseName();
+        if (sl) sl.innerHTML = t;
+        if (sr) sr.innerHTML = t;
+        return;
+    }
+    const ztNote = state.ztDate ? '昨日涨停(' + state.ztDate + ')已剔除 ' + (state.ztN || 0) + ' 只' : '';
+    const joined = [ztNote].filter(Boolean).join(' ｜ ');
     if (sl) {
-        if (state.lockedLeft) {
-            sl.innerHTML = '<span class="ok">● 已锁定 ' + state.lockedLeft.time + '</span> ｜ 候选池前100 → 合格 ' + state.lockedLeft.count +
-                ' 只 → 取前 3 ｜ ' + ztNote + lateNote;
-        } else {
-            sl.innerHTML = '尚未锁定 · 当前阶段：' + phaseName();
-        }
+        sl.innerHTML = '<span class="ok">● 已锁定 ' + esc(state.lockedAt) + '（' + esc(srcLabel()) + '）</span>' +
+            ' ｜ 候选前 100 → 合格 ' + state.left.count + ' 只 → 取前 3 ｜ ' + esc(joined) +
+            ' ｜ 排序已固定，开盘后不重选';
     }
     if (sr) {
-        if (state.lockedRight) {
-            sr.innerHTML = '<span class="ok">● 已锁定 ' + state.lockedRight.time + '</span> ｜ 合格 ' + state.lockedRight.count +
-                ' 只 · 显示前 ' + state.showCount + ' ｜ ' + ztNote + lateNote;
-        } else {
-            sr.innerHTML = '尚未锁定 · 当前阶段：' + phaseName();
-        }
+        sr.innerHTML = '<span class="ok">● 已锁定 ' + esc(state.lockedAt) + '（' + esc(srcLabel()) + '）</span>' +
+            ' ｜ 合格 ' + state.right.count + ' 只 · 显示前 ' + state.showCount + ' ｜ ' + esc(joined) +
+            ' ｜ 排序已固定，仅刷新实时涨幅';
     }
 }
-function phaseName() {
-    const p = phase();
-    if (p === 'PRE') return '竞价前（9:15 开始）';
-    if (p === 'AUCTION') return '集合竞价中（量能数据 9:25 就绪）';
-    if (p === 'READY') return '竞价数据就绪，可锁定';
-    return '已开盘';
-}
+
+// ===================== 加载提示 / 错误 =====================
 function updateLoadingHints() {
-    if (state.lockedLeft && state.lockedRight) return;
+    if (state.locked) return;
     const p = phase();
     const now = bjNow();
-    const lock = new Date(now.getFullYear(), now.getMonth(), now.getDate(), 9, 29, 30);
     let leftTxt, rightTxt;
     if (p === 'PRE' || p === 'AUCTION') {
-        const sec = Math.max(0, Math.floor((lock - now) / 1000));
+        const target = new Date(now.getFullYear(), now.getMonth(), now.getDate(), 9, 25, 10);
+        const sec = Math.max(0, Math.floor((target - now) / 1000));
         const mm = pad2(Math.floor(sec / 60)), ss = pad2(sec % 60);
-        const stage = p === 'PRE' ? '等待集合竞价开始（9:15）' : '集合竞价进行中（9:15–9:25），量能数据 9:25 撮合后就绪';
-        leftTxt = stage + '… 将于 09:29:30 自动锁定出票（倒计时 ' + mm + ':' + ss + '）';
-        rightTxt = stage + '… 将于 09:29:30 自动锁定选股（倒计时 ' + mm + ':' + ss + '）';
+        const stage = p === 'PRE' ? '等待集合竞价开始（9:15）' : '集合竞价进行中（9:15–9:25）';
+        leftTxt = stage + '… 9:25:10 竞价数据就绪后将于 09:29:30 自动锁定（距数据就绪 ' + mm + ':' + ss + '）';
+        rightTxt = leftTxt;
     } else if (p === 'READY') {
-        const sec = Math.max(0, Math.floor((lock - now) / 1000));
-        const mm = pad2(Math.floor(sec / 60)), ss = pad2(sec % 60);
-        const t = '竞价数据已就绪 · 将于 09:29:30 自动锁定（倒计时 ' + mm + ':' + ss + '），也可点「重新锁定」立即锁定';
-        leftTxt = t; rightTxt = t;
+        if (bjHM() >= LOCK_AT) {
+            leftTxt = '竞价数据已就绪，正在锁定今日结果…';
+            rightTxt = leftTxt;
+        } else {
+            const lock = new Date(now.getFullYear(), now.getMonth(), now.getDate(), 9, 29, 30);
+            const sec = Math.max(0, Math.floor((lock - now) / 1000));
+            const mm = pad2(Math.floor(sec / 60)), ss = pad2(sec % 60);
+            const t = '竞价数据已就绪 · 将于 09:29:30 自动锁定（倒计时 ' + mm + ':' + ss + '），也可点「重新锁定」立即锁';
+            leftTxt = t; rightTxt = t;
+        }
     } else {
-        leftTxt = '正在获取竞价快照…';
-        rightTxt = '正在获取数据…';
+        leftTxt = '正在用竞价数据回填今日结果（不使用盘中实时成交量/额）…';
+        rightTxt = leftTxt;
     }
     const le = document.getElementById('leftLoadingText'); if (le) le.textContent = leftTxt;
     const re = document.getElementById('rightLoadingText'); if (re) re.textContent = rightTxt;
 }
+function showLoadingError(msg) {
+    if (state.locked) return;
+    const html = '<div class="empty-state">' + esc(msg) +
+        '<br><button class="tdx-export-btn" style="margin:12px auto 0" onclick="loadState()">重试</button></div>';
+    const l = document.getElementById('top3CardsArea'); if (l) l.innerHTML = html;
+    const r = document.getElementById('top10TableArea'); if (r) r.innerHTML = html;
+}
 
-// ===================== 实时涨幅刷新 =====================
+// ===================== 拉取服务端锁定结果 =====================
+function applyLocked(d) {
+    state.locked = true;
+    state.lockedAt = d.locked_at || '';
+    state.source = d.source || '';
+    state.ztDate = d.yest_zt_date || '';
+    state.ztN = d.yest_zt_n || 0;
+    state.candCount = d.cand_count || 0;
+    state.left = { list: (d.left && d.left.list) || [], count: (d.left && d.left.count) || 0 };
+    state.right = { list: (d.right && d.right.list) || [], count: (d.right && d.right.count) || 0 };
+    renderLeft();
+    renderRight();
+    updateStatus();
+    updateButtonStates();
+}
+async function loadState() {
+    if (polling) return false;
+    polling = true;
+    try {
+        const res = await fetch(STATE_API, { cache: 'no-store' });
+        const d = await res.json();
+        if (d && d.locked) {
+            const isNew = !state.locked || state.lockedAt !== d.locked_at;
+            applyLocked(d);
+            if (isNew && !toastOnce) {
+                toastOnce = true;
+                showToast('✅ 今日选股已按竞价数据固定（锁定 ' + state.lockedAt + '）', 'success');
+            }
+            return true;
+        }
+        state.phase = (d && d.phase) || phase();
+        if (d && d.error) {
+            showLoadingError(d.error);
+        } else {
+            updateStatus();
+            updateLoadingHints();
+        }
+        return false;
+    } catch (e) {
+        showLoadingError('连接服务失败，自动重试中…');
+        return false;
+    } finally {
+        polling = false;
+    }
+}
+
+// ===================== 手动重新锁定（仅 9:25:10–9:30 生效） =====================
+async function manualRelock() {
+    const p = phase();
+    if (p !== 'READY') {
+        showToast(p === 'OPEN' ? '9:30 已开盘，今日结果已固定，不再重新选股' : '9:25:10 竞价撮合完成后才能锁定', 'error');
+        return;
+    }
+    try {
+        const res = await fetch(LOCK_API, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: '{}' });
+        const d = await res.json();
+        if (d && d.locked) {
+            applyLocked(d);
+            showToast('✅ 已按竞价数据锁定 ' + (d.locked_at || ''), 'success');
+        } else {
+            showToast('锁定失败：' + ((d && (d.error || d.reason)) || '未知原因'), 'error');
+        }
+    } catch (e) {
+        showToast('锁定请求失败', 'error');
+    }
+}
+
+// ===================== 实时涨幅刷新（只改实时列，不动排序/评分） =====================
 function secid(code) { return (code.indexOf('6') === 0 ? '1.' : '0.') + code; }
 async function doRefresh(silent) {
-    if (!state.lockedRight || refreshing) return;
+    if (!state.locked || !state.right || !state.right.list.length || refreshing) return;
     refreshing = true;
     try {
-        const codes = state.lockedRight.list.map(x => secid(x.code));
+        const codes = state.right.list.map(x => secid(x.code));
         const res = await fetch(ULIST_API + codes.join(','));
         const j = await res.json();
         const diff = j && j.data && j.data.diff;
         if (!diff) throw new Error('no data');
         const arr = Array.isArray(diff) ? diff : Object.values(diff);
         const map = new Map(arr.map(s => [s.f12, s]));
-        state.lockedRight.list.forEach(it => {
+        state.right.list.forEach(it => {
             const s = map.get(it.code); if (!s) return;
-            const rc = N(s.f3); if (isFinite(rc)) it.real = rc;
-            const sp = N(s.f22); if (isFinite(sp)) it.speed = sp;
-            const p = N(s.f2); if (isFinite(p)) it.price = p;
+            if (typeof s.f3 === 'number' && isFinite(s.f3)) it.real = s.f3;
+            if (typeof s.f22 === 'number' && isFinite(s.f22)) it.speed = s.f22;
+            if (typeof s.f2 === 'number' && isFinite(s.f2)) it.price = s.f2;
         });
         renderRight();
-        if (!silent) showToast('✅ 实时涨幅已更新 ' + fmtHM(bjNow()), 'success');
+        if (!silent) showToast('✅ 实时涨幅已更新（排序不变）', 'success');
     } catch (e) {
         if (!silent) showToast('实时刷新失败', 'error');
     } finally {
@@ -627,20 +555,20 @@ async function doRefresh(silent) {
     }
 }
 
-// ===================== 导出 / 联动 =====================
+// ===================== 导出 / 联动（原样保留） =====================
 function exportTop3ToTdx() {
-    if (!state.lockedLeft || !state.lockedLeft.list.length) { showToast('暂无数据'); return; }
+    if (!state.left || !state.left.list.length) { showToast('暂无数据'); return; }
     let str = '';
-    state.lockedLeft.list.forEach(item => {
+    state.left.list.forEach(item => {
         const m = item.code.startsWith('6') ? '1' : ((item.code.startsWith('4') || item.code.startsWith('8')) ? '2' : '0');
         str += m + '#' + item.code + '|';
     });
     window.location.href = 'http://www.treeid/AddToBlock_' + str.slice(0, -1);
 }
 function exportBotTdx() {
-    if (!state.lockedRight || !state.lockedRight.list.length) { showToast('暂无数据'); return; }
+    if (!state.right || !state.right.list.length) { showToast('暂无数据'); return; }
     let str = '';
-    state.lockedRight.list.slice(0, state.showCount).forEach(item => {
+    state.right.list.slice(0, state.showCount).forEach(item => {
         const m = item.code.startsWith('6') ? '1' : ((item.code.startsWith('4') || item.code.startsWith('8')) ? '2' : '0');
         str += m + '#' + item.code + '|';
     });
@@ -665,15 +593,8 @@ function switchLinkMode() {
     btn.innerHTML = state.linkMode === 'tdx' ? '<i class="fa fa-exchange"></i> 联动：通达信' : '<i class="fa fa-exchange"></i> 联动：大智慧';
     showToast('切换联动模式：' + state.linkMode);
 }
-function manualRelock() {
-    if (phase() !== 'READY') {
-        showToast(phase() === 'OPEN' ? '9:30 后禁止重新选股（仅可刷新实时涨幅）' : '9:25 撮合完成后才能锁定', 'error');
-        return;
-    }
-    lockAll('manual');
-}
 
-// ===================== 时钟 / 按钮状态 / 主循环 =====================
+// ===================== 时钟 / 按钮 / 主循环 =====================
 function updateAllTime() {
     const t = bjNow();
     const timestr = pad2(t.getHours()) + ':' + pad2(t.getMinutes()) + ':' + pad2(t.getSeconds());
@@ -690,19 +611,21 @@ function updateButtonStates() {
     const ready = phase() === 'READY';
     const l = document.getElementById('refreshLockedBtn'); if (l) l.disabled = !ready;
     const r = document.getElementById('refreshLockedBtnBot'); if (r) r.disabled = !ready;
-    const rt = document.getElementById('refreshRealTimeBtn'); if (rt) rt.disabled = !state.lockedRight;
+    const rt = document.getElementById('refreshRealTimeBtn'); if (rt) rt.disabled = !state.locked;
 }
 function tick() {
     updateAllTime();
     updateButtonStates();
-    updateLoadingHints();
     const p = phase();
-    if (p === 'READY' && bjHM() >= LOCK_AT && !state.lockedLeft && !state.lockedRight && !locking && Date.now() - lastLockAttempt > 5000) {
-        lastLockAttempt = Date.now();
-        lockAll('auto');
-    }
-    if (p === 'OPEN' && state.lockedRight && !refreshing && Date.now() - lastAutoRefresh > 10000) {
-        lastAutoRefresh = Date.now();
+    if (!state.locked) {
+        if ((p === 'READY' || p === 'OPEN') && Date.now() - lastStateTry > 2500) {
+            lastStateTry = Date.now();
+            loadState();
+        } else if (p === 'PRE' || p === 'AUCTION') {
+            updateLoadingHints();
+        }
+    } else if (p === 'OPEN' && state.right && state.right.list.length && !refreshing && Date.now() - lastAuto > 10000) {
+        lastAuto = Date.now();
         doRefresh(true);
     }
 }
@@ -723,15 +646,10 @@ window.addEventListener('DOMContentLoaded', function () {
     updateAllTime();
     updateLoadingHints();
     updateButtonStates();
+    loadState();
     setInterval(tick, 1000);
-
-    const p = phase();
-    if (p === 'READY' || p === 'OPEN') {
-        lockAll('init');       // 已过 9:25:10：立即用当前竞价数据锁定
-    } else {
-        updateStatus();        // 9:25 前：等 9:29:30 的 tick 自动锁定
-    }
 });
+
 </script>
 </body>
 </html>

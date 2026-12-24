@@ -127,6 +127,12 @@ class Handler(BaseHTTPRequestHandler):
         u = urlparse(self.path)
         path = u.path.rstrip("/") or "/"
         if path not in ("/api/auction/score", "/api/auction_score"):
+            if path in ("/api/auction/analysis/lock", "/api/auction_analysis_lock"):
+                try:
+                    data = auction_core.analysis_lock()
+                except Exception as e:
+                    data = {"locked": False, "error": "%s: %s" % (type(e).__name__, str(e)[:200])}
+                return self._send(200, json.dumps(data, ensure_ascii=False))
             return self._send(404, json.dumps({"ok": False, "error": "not found"}, ensure_ascii=False))
         try:
             n = int(self.headers.get("Content-Length") or 0)
@@ -159,6 +165,13 @@ class Handler(BaseHTTPRequestHandler):
 
         if path in ("/auction-analysis", "/auction-analysis.html", "/auction_analysis"):
             return self._serve_file("auction-analysis.html")
+
+        if path in ("/api/auction/analysis/state", "/api/auction_analysis_state"):
+            try:
+                data = auction_core.analysis_state()
+            except Exception as e:
+                data = {"locked": False, "error": "%s: %s" % (type(e).__name__, str(e)[:200])}
+            return self._send(200, json.dumps(data, ensure_ascii=False))
 
         if path in ("/api/auction/state", "/api/auction_state"):
             try:
